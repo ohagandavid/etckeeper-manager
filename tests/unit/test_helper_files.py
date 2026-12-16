@@ -42,6 +42,38 @@ def test_edit_commit_failure_restores_original(
     assert g.dirty_paths() == []
 
 
+def test_edit_commit_failure_restores_etckeeper_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, g, e = _setup(tmp_path)
+    before_metadata = (repo / ".etckeeper").read_text()
+    monkeypatch.setenv("STUB_ETCKEEPER_FAIL", "1")
+    monkeypatch.setenv("STUB_ETCKEEPER_TOUCH_METADATA", "1")
+    with pytest.raises(HelperError):
+        edit_file(g, e, repo, "a.conf", "bad\n", "edit")
+    assert (repo / ".etckeeper").read_text() == before_metadata
+    assert (repo / "a.conf").read_text() == "one\n"
+    assert g.dirty_paths() == []
+
+
+def test_restore_commit_failure_restores_etckeeper_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, g, e = _setup(tmp_path)
+    old = g.head_sha()
+    (repo / "a.conf").write_text("two\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "two")
+    before_metadata = (repo / ".etckeeper").read_text()
+    monkeypatch.setenv("STUB_ETCKEEPER_FAIL", "1")
+    monkeypatch.setenv("STUB_ETCKEEPER_TOUCH_METADATA", "1")
+    with pytest.raises(HelperError):
+        restore_file(g, e, repo, "a.conf", old, "restore")
+    assert (repo / "a.conf").read_text() == "two\n"
+    assert (repo / ".etckeeper").read_text() == before_metadata
+    assert g.dirty_paths() == []
+
+
 def test_restore_deleted_file_and_failure_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

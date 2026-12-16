@@ -19,6 +19,12 @@ _MODE_RE = re.compile(r"^[0-7]{3,4}$")
 _OWNER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
 
+def _metadata_path(raw_path: str) -> str:
+    """Normalize real etckeeper `./`-prefixed metadata paths."""
+    path = raw_path[2:] if raw_path.startswith("./") else raw_path
+    return validate_rel_path(path)
+
+
 @dataclass(frozen=True)
 class MetadataOp:
     kind: Literal["chmod", "chown", "chgrp", "mkdir"]
@@ -43,7 +49,7 @@ def parse_etckeeper_metadata(text: str) -> list[MetadataOp]:
             mode = tokens[2]
             if not _MODE_RE.fullmatch(mode):
                 raise HelperError("METADATA_INVALID", f"Invalid metadata mode: {mode}")
-            path = validate_rel_path(tokens[3])
+            path = _metadata_path(tokens[3])
             ops.append(MetadataOp("chmod", path, mode))
         elif (
             len(tokens) == 4
@@ -55,13 +61,13 @@ def parse_etckeeper_metadata(text: str) -> list[MetadataOp]:
                 raise HelperError(
                     "METADATA_INVALID", f"Invalid metadata owner: {owner}"
                 )
-            path = validate_rel_path(tokens[3])
+            path = _metadata_path(tokens[3])
             kind: Literal["chown", "chgrp"] = (
                 "chown" if tokens[1] == "chown" else "chgrp"
             )
             ops.append(MetadataOp(kind, path, owner))
         elif len(tokens) == 3 and tokens[0] == "mkdir" and tokens[1] == "-p":
-            path = validate_rel_path(tokens[2])
+            path = _metadata_path(tokens[2])
             ops.append(MetadataOp("mkdir", path, None))
         else:
             raise HelperError("METADATA_INVALID", f"Unsupported metadata line: {line}")

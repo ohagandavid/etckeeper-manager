@@ -53,6 +53,12 @@ def make_stub_etckeeper(path: Path) -> Path:
     path.write_text(
         "#!/bin/sh\n"
         'if [ "${STUB_ETCKEEPER_FAIL:-0}" = "1" ]; then\n'
+        '  if [ "${STUB_ETCKEEPER_TOUCH_METADATA:-0}" = "1" ] '
+        "&& [ -f .etckeeper ]; then\n"
+        '    echo "# stub metadata change before failed commit" '
+        ">> .etckeeper\n"
+        "  fi\n"
+        "  git add --all || true\n"
         '  echo "stub etckeeper failure" >&2\n'
         "  exit 1\n"
         "fi\n"

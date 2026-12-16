@@ -28,6 +28,19 @@ def test_parse_and_filter() -> None:
     assert len(filter_metadata(ops, {"ssh/sshd_config"}, include_mkdirs=True)) == 3
 
 
+def test_parse_accepts_real_etckeeper_dot_slash_paths() -> None:
+    ops = parse_etckeeper_metadata(
+        "maybe chmod 0644 './ssh/sshd_config'\n"
+        "maybe chown 'root' './ssh/sshd_config'\n"
+        "mkdir -p './empty dir'\n"
+    )
+    assert [(op.kind, op.path, op.value) for op in ops] == [
+        ("chmod", "ssh/sshd_config", "0644"),
+        ("chown", "ssh/sshd_config", "root"),
+        ("mkdir", "empty dir", None),
+    ]
+
+
 def test_apply_metadata(tmp_path: Path) -> None:
     (tmp_path / "ssh").mkdir()
     (tmp_path / "ssh" / "sshd_config").write_text("x")

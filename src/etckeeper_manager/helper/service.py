@@ -16,8 +16,11 @@ from etckeeper_manager.helper.config import (
 from etckeeper_manager.helper.errors import HelperError
 from etckeeper_manager.helper.etckeeper import EtckeeperRunner
 from etckeeper_manager.helper.files import (
+    clear_staged_path,
     edit_file,
     restore_file,
+    restore_snapshot,
+    snapshot_path,
     write_bytes_atomic,
 )
 from etckeeper_manager.helper.git import (
@@ -390,6 +393,7 @@ class HelperService:
         if updated_text == original_text:
             return {"changed": False, "sha": None}
         rel_path = "etckeeper/etckeeper.conf"
+        metadata_snapshot = snapshot_path(self.paths.etc_dir, ".etckeeper")
         mode = stat.S_IMODE(original_stat.st_mode)
         write_bytes_atomic(
             self.paths.etc_dir,
@@ -412,10 +416,9 @@ class HelperService:
                 uid=original_stat.st_uid,
                 gid=original_stat.st_gid,
             )
-            try:
-                self.git.run_text(["reset", "-q", "--", rel_path])
-            except HelperError:
-                pass
+            restore_snapshot(self.paths.etc_dir, ".etckeeper", metadata_snapshot)
+            clear_staged_path(self.git, rel_path)
+            clear_staged_path(self.git, ".etckeeper")
             raise
         return {"changed": True, "sha": sha}
 

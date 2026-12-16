@@ -21,7 +21,7 @@ from etckeeper_manager.helper.paths import validate_rel_path
 
 
 @dataclass
-class _Snapshot:
+class PathSnapshot:
     kind: Literal["missing", "file", "symlink"]
     data: bytes = b""
     mode: int | None = None
@@ -167,25 +167,25 @@ def restore_entry_from_ref(git: GitRepo, root: Path, path: str, ref: str) -> Non
     write_bytes_atomic(root, normalized, data, mode=mode)
 
 
-def _snapshot(root: Path, rel_path: str) -> _Snapshot:
+def snapshot_path(root: Path, rel_path: str) -> PathSnapshot:
     _base, target = _base_and_target(root, rel_path)
     if target.is_symlink():
-        return _Snapshot(kind="symlink", link_target=os.readlink(target))
+        return PathSnapshot(kind="symlink", link_target=os.readlink(target))
     if target.exists():
         if not target.is_file():
             raise HelperError("INVALID_PATH", "Target is not a regular file or symlink")
         current = target.stat()
-        return _Snapshot(
+        return PathSnapshot(
             kind="file",
             data=target.read_bytes(),
             mode=stat.S_IMODE(current.st_mode),
             uid=current.st_uid,
             gid=current.st_gid,
         )
-    return _Snapshot(kind="missing")
+    return PathSnapshot(kind="missing")
 
 
-def _restore_snapshot(root: Path, rel_path: str, snapshot: _Snapshot) -> None:
+def restore_snapshot(root: Path, rel_path: str, snapshot: PathSnapshot) -> None:
     base, target = _base_and_target(root, rel_path)
     if snapshot.kind == "missing":
         if target.is_symlink() or target.exists():
@@ -211,7 +211,7 @@ def _restore_snapshot(root: Path, rel_path: str, snapshot: _Snapshot) -> None:
     os.symlink(snapshot.link_target, target)
 
 
-def _clear_staged(git: GitRepo, rel_path: str) -> None:
+def clear_staged_path(git: GitRepo, rel_path: str) -> None:
     try:
         git.run_text(["reset", "-q", "--", rel_path])
     except HelperError:
@@ -258,9 +258,10 @@ def edit_file(
         raise HelperError("INVALID_CONTENT", "Content is not valid UTF-8") from exc
     if len(data) > MAX_TEXT_BYTES:
         raise HelperError("FILE_TOO_LARGE", "Content exceeds the 1 MiB edit limit")
-    snapshot = _snapshot(root, normalized)
+    snapshot = snapshot_path(root, normalized)
     if snapshot.kind != "file":
         raise HelperError("NOT_EDITABLE", "Tracked file is missing from the worktree")
+    metadata_snapshot = snapshot_path(root, ".etckeeper")
     try:
         write_bytes_atomic(
             root,
@@ -272,8 +273,10 @@ def edit_file(
         )
         return etckeeper.commit(message)
     except Exception:
-        _restore_snapshot(root, normalized, snapshot)
-        _clear_staged(git, normalized)
+        restore_snapshot(root, normalized, snapshot)
+        restore_snapshot(root, ".etckeeper", metadata_snapshot)
+        clear_staged_path(git, normalized)
+        clear_staged_path(git, ".etckeeper")
         raise
 
 
@@ -292,12 +295,15 @@ def restore_file(
         raise HelperError(
             "PATH_NOT_FOUND", f"Path not found at source commit: {normalized}"
         )
-    snapshot = _snapshot(root, normalized)
+    snapshot = snapshot_path(root, normalized)
+    metadata_snapshot = snapshot_path(root, ".etckeeper")
     try:
         restore_entry_from_ref(git, root, normalized, source_ref)
         _apply_metadata_from_ref(git, root, source_ref, normalized)
         return etckeeper.commit(message)
     except Exception:
-        _restore_snapshot(root, normalized, snapshot)
-        _clear_staged(git, normalized)
+        restore_snapshot(root, normalized, snapshot)
+        restore_snapshot(root, ".etckeeper", metadata_snapshot)
+        clear_staged_path(git, normalized)
+        clear_staged_path(git, ".etckeeper")
         raise
