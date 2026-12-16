@@ -1,5 +1,7 @@
 # Etckeeper Manager
 
+![Etckeeper Manager](etckeeper.png)
+
 A LAN-accessible, single-admin web interface for inspecting and managing the
 Git-backed etckeeper repository in `/etc`. It browses the tracked `/etc` tree
 and commit history side by side, shows colored diffs across one or more
