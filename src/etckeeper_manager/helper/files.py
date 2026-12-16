@@ -1,0 +1,303 @@
+"""Validated worktree file operations and etckeeper-backed commits."""
+
+from __future__ import annotations
+
+import os
+import stat
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from etckeeper_manager.helper.errors import HelperError
+from etckeeper_manager.helper.etckeeper import EtckeeperRunner
+from etckeeper_manager.helper.git import MAX_TEXT_BYTES, GitRepo
+from etckeeper_manager.helper.metadata import (
+    apply_metadata,
+    filter_metadata,
+    parse_etckeeper_metadata,
+)
+from etckeeper_manager.helper.paths import validate_rel_path
+
+
+@dataclass
+class _Snapshot:
+    kind: Literal["missing", "file", "symlink"]
+    data: bytes = b""
+    mode: int | None = None
+    uid: int | None = None
+    gid: int | None = None
+    link_target: str | None = None
+
+
+def _base_and_target(root: Path, rel_path: str) -> tuple[Path, Path]:
+    normalized = validate_rel_path(rel_path)
+    base = root.resolve()
+    target = base / normalized
+    current = base
+    parts = normalized.split("/")
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise HelperError("INVALID_PATH", "Path traverses a symlink directory")
+    resolved_parent = target.parent.resolve(strict=False)
+    if not resolved_parent.is_relative_to(base):
+        raise HelperError("INVALID_PATH", "Path escapes repository root")
+    return base, target
+
+
+def _ensure_parent(base: Path, target: Path) -> None:
+    if target.parent == base:
+        return
+    resolved = target.parent.resolve(strict=False)
+    if not resolved.is_relative_to(base):
+        raise HelperError("INVALID_PATH", "Path escapes repository root")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _apply_ownership(path: Path, uid: int | None, gid: int | None) -> None:
+    if uid is None and gid is None:
+        return
+    current = path.stat()
+    desired_uid = uid if uid is not None else current.st_uid
+    desired_gid = gid if gid is not None else current.st_gid
+    if desired_uid == current.st_uid and desired_gid == current.st_gid:
+        return
+    try:
+        os.chown(path, desired_uid, desired_gid)
+    except OSError as exc:
+        raise HelperError(
+            "WRITE_FAILED", f"Failed to set file ownership: {exc}"
+        ) from exc
+
+
+def write_bytes_atomic(
+    root: Path,
+    rel_path: str,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    uid: int | None = None,
+    gid: int | None = None,
+) -> None:
+    """Atomically write bytes to a validated path under root."""
+    base, target = _base_and_target(root, rel_path)
+    if target.is_symlink():
+        raise HelperError("INVALID_PATH", "Refusing to write through a symlink")
+    existing_stat: os.stat_result | None = None
+    if target.exists():
+        if not target.is_file():
+            raise HelperError("INVALID_PATH", "Target is not a regular file")
+        existing_stat = target.stat()
+    _ensure_parent(base, target)
+    final_mode = mode
+    if final_mode is None:
+        final_mode = (
+            stat.S_IMODE(existing_stat.st_mode) if existing_stat is not None else 0o644
+        )
+    final_uid = (
+        uid
+        if uid is not None
+        else (existing_stat.st_uid if existing_stat is not None else None)
+    )
+    final_gid = (
+        gid
+        if gid is not None
+        else (existing_stat.st_gid if existing_stat is not None else None)
+    )
+    fd, temp_name = tempfile.mkstemp(prefix=".etckeeper-manager-", dir=target.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, final_mode)
+        _apply_ownership(temp_path, final_uid, final_gid)
+        os.replace(temp_path, target)
+    except HelperError:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    except OSError as exc:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise HelperError("WRITE_FAILED", f"Failed to write {rel_path}: {exc}") from exc
+
+
+def delete_worktree_entry(root: Path, rel_path: str) -> None:
+    """Delete a file or symlink (never following symlinks) under root."""
+    _base, target = _base_and_target(root, rel_path)
+    if target.is_symlink():
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    if target.is_dir():
+        raise HelperError("INVALID_PATH", "Refusing to delete a directory")
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        return
+
+
+def restore_entry_from_ref(git: GitRepo, root: Path, path: str, ref: str) -> None:
+    """Restore one tracked entry from ref into the worktree without moving HEAD."""
+    normalized = validate_rel_path(path)
+    entry = git.entry_at(ref, normalized)
+    if entry is None:
+        raise HelperError(
+            "PATH_NOT_FOUND", f"Path not found at source commit: {normalized}"
+        )
+    if entry.kind == "symlink":
+        data = git.blob_bytes(entry.sha)
+        link_target = data.decode("utf-8", errors="surrogateescape")
+        base, target = _base_and_target(root, normalized)
+        delete_worktree_entry(root, normalized)
+        _ensure_parent(base, target)
+        os.symlink(link_target, target)
+        return
+    data = git.blob_bytes(entry.sha)
+    mode = stat.S_IMODE(int(entry.mode, 8))
+    write_bytes_atomic(root, normalized, data, mode=mode)
+
+
+def _snapshot(root: Path, rel_path: str) -> _Snapshot:
+    _base, target = _base_and_target(root, rel_path)
+    if target.is_symlink():
+        return _Snapshot(kind="symlink", link_target=os.readlink(target))
+    if target.exists():
+        if not target.is_file():
+            raise HelperError("INVALID_PATH", "Target is not a regular file or symlink")
+        current = target.stat()
+        return _Snapshot(
+            kind="file",
+            data=target.read_bytes(),
+            mode=stat.S_IMODE(current.st_mode),
+            uid=current.st_uid,
+            gid=current.st_gid,
+        )
+    return _Snapshot(kind="missing")
+
+
+def _restore_snapshot(root: Path, rel_path: str, snapshot: _Snapshot) -> None:
+    base, target = _base_and_target(root, rel_path)
+    if snapshot.kind == "missing":
+        if target.is_symlink() or target.exists():
+            delete_worktree_entry(root, rel_path)
+        return
+    if snapshot.kind == "file":
+        if target.is_symlink():
+            delete_worktree_entry(root, rel_path)
+        write_bytes_atomic(
+            root,
+            rel_path,
+            snapshot.data,
+            mode=snapshot.mode,
+            uid=snapshot.uid,
+            gid=snapshot.gid,
+        )
+        return
+    if target.is_symlink() or target.exists():
+        delete_worktree_entry(root, rel_path)
+    if snapshot.link_target is None:
+        raise HelperError("WRITE_FAILED", "Missing symlink target in snapshot")
+    _ensure_parent(base, target)
+    os.symlink(snapshot.link_target, target)
+
+
+def _clear_staged(git: GitRepo, rel_path: str) -> None:
+    try:
+        git.run_text(["reset", "-q", "--", rel_path])
+    except HelperError:
+        pass
+
+
+def _apply_metadata_from_ref(git: GitRepo, root: Path, ref: str, path: str) -> None:
+    entry = git.entry_at(ref, ".etckeeper")
+    if entry is None or entry.kind != "file":
+        return
+    try:
+        text = git.blob_bytes(entry.sha).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HelperError(
+            "METADATA_INVALID", "Metadata file is not valid UTF-8"
+        ) from exc
+    ops = parse_etckeeper_metadata(text)
+    apply_metadata(filter_metadata(ops, {path}), root)
+
+
+def edit_file(
+    git: GitRepo,
+    etckeeper: EtckeeperRunner,
+    root: Path,
+    path: str,
+    content: str,
+    message: str,
+) -> str:
+    """Validate and atomically edit a tracked text file, then commit it."""
+    normalized = validate_rel_path(path)
+    git.ensure_clean()
+    file_info = git.file_content(normalized, "HEAD")
+    if file_info.kind == "missing":
+        raise HelperError("PATH_NOT_FOUND", f"Path is not tracked: {normalized}")
+    if file_info.kind == "symlink":
+        raise HelperError("NOT_EDITABLE", "Symlinks cannot be edited in place")
+    if file_info.kind != "file" or not file_info.editable:
+        raise HelperError(
+            "NOT_EDITABLE", "Only UTF-8 text files up to 1 MiB can be edited"
+        )
+    try:
+        data = content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise HelperError("INVALID_CONTENT", "Content is not valid UTF-8") from exc
+    if len(data) > MAX_TEXT_BYTES:
+        raise HelperError("FILE_TOO_LARGE", "Content exceeds the 1 MiB edit limit")
+    snapshot = _snapshot(root, normalized)
+    if snapshot.kind != "file":
+        raise HelperError("NOT_EDITABLE", "Tracked file is missing from the worktree")
+    try:
+        write_bytes_atomic(
+            root,
+            normalized,
+            data,
+            mode=snapshot.mode,
+            uid=snapshot.uid,
+            gid=snapshot.gid,
+        )
+        return etckeeper.commit(message)
+    except Exception:
+        _restore_snapshot(root, normalized, snapshot)
+        _clear_staged(git, normalized)
+        raise
+
+
+def restore_file(
+    git: GitRepo,
+    etckeeper: EtckeeperRunner,
+    root: Path,
+    path: str,
+    source_ref: str,
+    message: str,
+) -> str:
+    """Restore one path from source_ref and commit it via etckeeper."""
+    normalized = validate_rel_path(path)
+    git.ensure_clean()
+    if git.entry_at(source_ref, normalized) is None:
+        raise HelperError(
+            "PATH_NOT_FOUND", f"Path not found at source commit: {normalized}"
+        )
+    snapshot = _snapshot(root, normalized)
+    try:
+        restore_entry_from_ref(git, root, normalized, source_ref)
+        _apply_metadata_from_ref(git, root, source_ref, normalized)
+        return etckeeper.commit(message)
+    except Exception:
+        _restore_snapshot(root, normalized, snapshot)
+        _clear_staged(git, normalized)
+        raise
