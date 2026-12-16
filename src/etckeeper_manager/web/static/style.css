@@ -287,3 +287,76 @@ button:disabled {
 .compare-form {
   margin-bottom: 0.75rem;
 }
+
+.diff-sections {
+  display: grid;
+  gap: 1rem;
+}
+
+.diff-section h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 1rem;
+}
+
+.diff-refs {
+  color: #57606a;
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  margin-bottom: 0.75rem;
+}
+
+.diff-table td {
+  padding: 0.1rem 0.4rem;
+  vertical-align: top;
+}
+
+.diff-line-no {
+  width: 3rem;
+  text-align: right;
+  color: #57606a;
+  border-right: 1px solid #d0d7de;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.diff-line-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-add {
+  background: #e6ffec;
+  color: #116329;
+}
+
+.diff-del {
+  background: #ffebe9;
+  color: #82071e;
+}
+
+.diff-context {
+  background: #ffffff;
+  color: #1f2328;
+}
+
+.diff-hunk {
+  background: #ddf4ff;
+  color: #0550ae;
+}
+
+.diff-meta {
+  color: #57606a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+}

@@ -1,0 +1,49 @@
+{% if error %}
+<p class="error" role="alert">{{ error }}</p>
+{% elif not sections %}
+<p class="muted">No diff sections.</p>
+{% else %}
+<div class="diff-sections">
+  {% for section in sections %}
+  <section class="diff-section">
+    <h3>
+      {{ section.label }}
+      <span class="diff-refs"><code>{{ section.from_short }}</code> &rarr; <code>{{ section.to_short }}</code></span>
+    </h3>
+    {% if section.truncated %}
+    <p class="notice">Diff is truncated to the display limit.</p>
+    {% endif %}
+    {% if section.parsed %}
+      {% for diff in section.parsed %}
+        {% if diff.binary %}
+        <p class="notice">Binary file diff cannot be displayed.</p>
+        {% endif %}
+        {% if diff.meta %}
+        <div class="diff-meta-block">
+          {% for meta_line in diff.meta %}
+          <div class="diff-meta">{{ meta_line }}</div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% for hunk in diff.hunks %}
+        <table class="diff-table">
+          <tbody>
+            <tr class="diff-hunk"><td colspan="3">{{ hunk.header }}</td></tr>
+            {% for line in hunk.lines %}
+            <tr class="diff-{{ line.kind }}">
+              <td class="diff-line-no">{{ line.old_no if line.old_no is not none else "" }}</td>
+              <td class="diff-line-no">{{ line.new_no if line.new_no is not none else "" }}</td>
+              <td class="diff-line-text">{{ line.text }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endfor %}
+      {% endfor %}
+    {% else %}
+    <p class="muted">No text hunks in this section.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endif %}

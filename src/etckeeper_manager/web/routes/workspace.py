@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 from starlette.responses import Response
 
@@ -15,6 +16,7 @@ from etckeeper_manager.web.deps import (
     require_admin,
     verify_csrf,
 )
+from etckeeper_manager.web.diff import parse_unified_diff
 from etckeeper_manager.web.tree import TreeNode, build_tree
 
 router = APIRouter()
@@ -230,3 +232,80 @@ async def restore_file_action(request: Request) -> Response:
         )
     location = "/?" + urlencode({"path": path, "notice": f"Restored {path}"})
     return RedirectResponse(location, status_code=303)
+
+
+def _diff_sections_from_payload(
+    comparison: dict[str, object],
+) -> list[dict[str, object]]:
+    raw_sections = comparison.get("sections")
+    if not isinstance(raw_sections, list):
+        return []
+    sections: list[dict[str, object]] = []
+    step_number = 0
+    for item in raw_sections:
+        if not isinstance(item, dict):
+            continue
+        raw_kind = item.get("kind")
+        kind = raw_kind if isinstance(raw_kind, str) else "step"
+        if kind == "combined":
+            label = "Combined diff"
+        else:
+            step_number += 1
+            kind = "step"
+            label = f"Step {step_number}"
+        raw_from = item.get("from_ref")
+        from_ref = raw_from if isinstance(raw_from, str) else ""
+        raw_to = item.get("to_ref")
+        to_ref = raw_to if isinstance(raw_to, str) else ""
+        raw_patch = item.get("patch")
+        patch = raw_patch if isinstance(raw_patch, str) else ""
+        sections.append(
+            {
+                "kind": kind,
+                "label": label,
+                "from_ref": from_ref,
+                "to_ref": to_ref,
+                "from_short": from_ref[:7],
+                "to_short": to_ref[:7],
+                "patch": patch,
+                "parsed": parse_unified_diff(patch),
+                "truncated": bool(item.get("truncated")),
+            }
+        )
+    return sections
+
+
+@router.get("/diff")
+async def diff_view(
+    request: Request,
+    commits: Annotated[list[str], Query(default_factory=list)],
+    path: str | None = None,
+) -> Response:
+    require_admin(request)
+    if path is None or len(commits) < 2:
+        return render_template(
+            request,
+            "partials/_diff.html",
+            {
+                "sections": [],
+                "error": "Select a file and at least two commits.",
+            },
+            status_code=400,
+        )
+    helper = get_helper(request)
+    try:
+        comparison = helper.call("compare", {"path": path, "commits": commits})
+    except HelperError as exc:
+        return render_template(
+            request,
+            "partials/_diff.html",
+            {"sections": [], "error": _error_message(exc)},
+            status_code=_error_status(exc),
+        )
+    sections = _diff_sections_from_payload(comparison)
+    return render_template(
+        request,
+        "partials/_diff.html",
+        {"sections": sections, "error": None},
+        status_code=200,
+    )

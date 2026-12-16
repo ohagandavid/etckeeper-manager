@@ -27,7 +27,7 @@
   {% if selected_path %}<input type="hidden" name="path" value="{{ selected_path }}">{% endif %}
   <button type="submit" {% if status.rollback %}disabled{% endif %}>Compare selected commits</button>
 </form>
-<section id="diff-pane" class="pane diff-pane">
-  <p class="muted">Select two or more commits to view a diff.</p>
+<section id="diff-pane" class="pane diff-pane" aria-live="polite">
+  <p class="muted">Select a file and at least two commits, then press Compare.</p>
 </section>
 {% endblock %}
