@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
 from starlette.responses import Response
 
 from etckeeper_manager.helper.errors import HelperError
@@ -10,6 +13,7 @@ from etckeeper_manager.web.deps import (
     get_helper,
     render_template,
     require_admin,
+    verify_csrf,
 )
 from etckeeper_manager.web.tree import TreeNode, build_tree
 
@@ -74,6 +78,7 @@ async def render_workspace(
     notice: str | None = None,
     error: str | None = None,
     status_code: int = 200,
+    load_file: bool = True,
 ) -> Response:
     """Load workspace data through the helper and render the full page."""
     helper = get_helper(request)
@@ -92,7 +97,7 @@ async def render_workspace(
                 "path": path,
             },
         )
-        if path is not None:
+        if path is not None and load_file:
             file_data = helper.call("file_content", {"path": path, "ref": tree_ref})
     except HelperError as exc:
         if error is None:
@@ -136,3 +141,92 @@ async def workspace_home(
         offset=offset,
         notice=notice,
     )
+
+
+@router.post("/files/edit")
+async def edit_file_action(request: Request) -> Response:
+    require_admin(request)
+    form = await request.form()
+    supplied = form.get("csrf_token")
+    verify_csrf(request, supplied if isinstance(supplied, str) else None)
+    raw_path = form.get("path")
+    raw_content = form.get("content")
+    raw_message = form.get("message")
+    path = raw_path if isinstance(raw_path, str) else ""
+    content = raw_content if isinstance(raw_content, str) else ""
+    message = (
+        raw_message.strip()
+        if isinstance(raw_message, str) and raw_message.strip()
+        else f"Edit {path} via etckeeper-manager"
+    )
+    if not path or not isinstance(raw_content, str):
+        return await render_workspace(
+            request,
+            path=path or None,
+            error="Path and content are required.",
+            status_code=400,
+            load_file=False,
+        )
+    helper = get_helper(request)
+    try:
+        helper.call(
+            "edit_file",
+            {"path": path, "content": content, "message": message},
+        )
+    except HelperError as exc:
+        return await render_workspace(
+            request,
+            path=path or None,
+            error=_error_message(exc),
+            status_code=409 if exc.code == "TREE_DIRTY" else 400,
+            load_file=False,
+        )
+    location = "/?" + urlencode({"path": path, "notice": f"Edited {path}"})
+    return RedirectResponse(location, status_code=303)
+
+
+@router.post("/files/restore")
+async def restore_file_action(request: Request) -> Response:
+    require_admin(request)
+    form = await request.form()
+    supplied = form.get("csrf_token")
+    verify_csrf(request, supplied if isinstance(supplied, str) else None)
+    raw_path = form.get("path")
+    raw_source = form.get("source_ref")
+    raw_message = form.get("message")
+    path = raw_path if isinstance(raw_path, str) else ""
+    source_ref = raw_source if isinstance(raw_source, str) else ""
+    default_message = f"Restore {path} from {source_ref[:7]} via etckeeper-manager"
+    message = (
+        raw_message.strip()
+        if isinstance(raw_message, str) and raw_message.strip()
+        else default_message
+    )
+    if not path or not source_ref:
+        return await render_workspace(
+            request,
+            path=path or None,
+            error="Path and source_ref are required.",
+            status_code=400,
+            load_file=False,
+        )
+    helper = get_helper(request)
+    try:
+        helper.call(
+            "restore_file",
+            {
+                "path": path,
+                "source_ref": source_ref,
+                "message": message,
+            },
+        )
+    except HelperError as exc:
+        return await render_workspace(
+            request,
+            path=path or None,
+            error=_error_message(exc),
+            status_code=409 if exc.code == "TREE_DIRTY" else 400,
+            load_file=False,
+        )
+    location = "/?" + urlencode({"path": path, "notice": f"Restored {path}"})
+    return RedirectResponse(location, status_code=303)

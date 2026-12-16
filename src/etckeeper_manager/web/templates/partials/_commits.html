@@ -22,7 +22,7 @@
         <input type="hidden" name="path" value="{{ selected_path }}">
         <input type="hidden" name="source_ref" value="{{ commit.sha }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="text" name="message" placeholder="Restore {{ selected_path }} from {{ commit.short or commit.sha }}">
+        <input type="text" name="message" placeholder="Restore {{ selected_path }} from {{ commit.short or commit.sha }}"{% if status.rollback %} disabled{% endif %}>
         <button type="submit" {% if status.rollback %}disabled{% endif %}>Restore</button>
       </form>
       {% endif %}

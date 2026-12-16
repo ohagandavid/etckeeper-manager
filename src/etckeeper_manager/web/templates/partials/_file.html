@@ -24,9 +24,9 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="path" value="{{ file.path }}">
     <label for="file-content-input">Content</label>
-    <textarea id="file-content-input" name="content" rows="16">{{ file.content }}</textarea>
+    <textarea id="file-content-input" name="content" rows="16"{% if status.rollback %} disabled{% endif %}>{{ file.content }}</textarea>
     <label for="edit-message">Commit message</label>
-    <input id="edit-message" type="text" name="message" value="" placeholder="Edit {{ file.path }} via etckeeper-manager">
+    <input id="edit-message" type="text" name="message" value="" placeholder="Edit {{ file.path }} via etckeeper-manager"{% if status.rollback %} disabled{% endif %}>
     <button type="submit" {% if status.rollback %}disabled{% endif %}>Save and commit</button>
   </form>
   {% elif file.kind == "file" %}
