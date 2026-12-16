@@ -25,7 +25,11 @@ COMMIT_PAGE_SIZE = 100
 
 
 def _error_status(exc: HelperError) -> int:
-    if exc.code in ("TREE_DIRTY", "ROLLBACK_DEVIATIONS"):
+    if exc.code in (
+        "TREE_DIRTY",
+        "ROLLBACK_DEVIATIONS",
+        "ROLLBACK_ACTIVE",
+    ):
         return 409
     return 400
 
@@ -81,6 +85,8 @@ async def render_workspace(
     error: str | None = None,
     status_code: int = 200,
     load_file: bool = True,
+    force_confirm: bool = False,
+    deviation_paths: list[str] | None = None,
 ) -> Response:
     """Load workspace data through the helper and render the full page."""
     helper = get_helper(request)
@@ -122,6 +128,8 @@ async def render_workspace(
             "offset": offset,
             "notice": notice,
             "error": error,
+            "force_confirm": force_confirm,
+            "deviation_paths": deviation_paths or [],
         },
         status_code=status_code,
     )
@@ -309,3 +317,120 @@ async def diff_view(
         {"sections": sections, "error": None},
         status_code=200,
     )
+
+
+@router.get("/partials/rollback-banner")
+async def rollback_banner(request: Request) -> Response:
+    require_admin(request)
+    helper = get_helper(request)
+    status_data: dict[str, object] = {}
+    error: str | None = None
+    try:
+        status_data = helper.call("status", {})
+    except HelperError as exc:
+        error = _error_message(exc)
+    return render_template(
+        request,
+        "partials/_rollback_banner.html",
+        {"status": status_data, "error": error},
+    )
+
+
+@router.post("/rollback/start")
+async def rollback_start_action(request: Request) -> Response:
+    require_admin(request)
+    form = await request.form()
+    supplied = form.get("csrf_token")
+    verify_csrf(request, supplied if isinstance(supplied, str) else None)
+    raw_target = form.get("target_ref")
+    target_ref = raw_target if isinstance(raw_target, str) else ""
+    raw_scope = form.get("scope")
+    scope = raw_scope if isinstance(raw_scope, str) else ""
+    raw_timeout = form.get("timeout_minutes")
+    timeout_minutes: int | None = None
+    if isinstance(raw_timeout, str):
+        try:
+            timeout_minutes = int(raw_timeout)
+        except ValueError:
+            timeout_minutes = None
+    if (
+        not target_ref
+        or scope not in ("files", "all")
+        or timeout_minutes is None
+        or timeout_minutes < 1
+        or timeout_minutes > 1440
+    ):
+        return await render_workspace(
+            request,
+            error=(
+                "Select a target commit, scope, and timeout between 1 and 1440 minutes."
+            ),
+            status_code=400,
+            load_file=False,
+        )
+    raw_paths = form.getlist("paths")
+    selected_paths = [item for item in raw_paths if isinstance(item, str)]
+    params: dict[str, object] = {
+        "target_ref": target_ref,
+        "scope": scope,
+        "paths": selected_paths if scope == "files" else None,
+        "timeout_seconds": timeout_minutes * 60,
+    }
+    helper = get_helper(request)
+    try:
+        helper.call("rollback_start", params)
+    except HelperError as exc:
+        return await render_workspace(
+            request,
+            error=_error_message(exc),
+            status_code=_error_status(exc),
+            load_file=False,
+        )
+    location = "/?" + urlencode(
+        {"notice": (f"Temporary rollback started to {target_ref[:7]}")}
+    )
+    return RedirectResponse(location, status_code=303)
+
+
+@router.post("/rollback/end")
+async def rollback_end_action(request: Request) -> Response:
+    require_admin(request)
+    form = await request.form()
+    supplied = form.get("csrf_token")
+    verify_csrf(request, supplied if isinstance(supplied, str) else None)
+    raw_force = form.get("force")
+    force = isinstance(raw_force, str) and raw_force.lower() in (
+        "true",
+        "1",
+        "on",
+        "yes",
+    )
+    helper = get_helper(request)
+    try:
+        result = helper.call("rollback_end", {"force": force})
+    except HelperError as exc:
+        if exc.code == "ROLLBACK_DEVIATIONS":
+            raw_paths = exc.details.get("paths")
+            deviation_paths = (
+                [str(item) for item in raw_paths] if isinstance(raw_paths, list) else []
+            )
+            return await render_workspace(
+                request,
+                error=_error_message(exc),
+                status_code=409,
+                force_confirm=True,
+                deviation_paths=deviation_paths,
+                load_file=False,
+            )
+        return await render_workspace(
+            request,
+            error=_error_message(exc),
+            status_code=_error_status(exc),
+            load_file=False,
+        )
+    notice = "Temporary rollback ended"
+    backup_path = result.get("backup_path")
+    if isinstance(backup_path, str) and backup_path:
+        notice = f"{notice}; backup saved to {backup_path}"
+    location = "/?" + urlencode({"notice": notice})
+    return RedirectResponse(location, status_code=303)

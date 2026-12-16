@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Settings - {{ app_name|default("Etckeeper Manager") }}{% endblock %}
+{% block content %}
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<section class="pane settings-pane">
+  <h2>Etckeeper configuration</h2>
+  <form method="post" action="/settings/etckeeper" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="vcs">VCS</label>
+      <input id="vcs" type="text" value="{{ readonly.get('VCS', 'git') }}" readonly disabled>
+    </div>
+    {% for key in editable_keys %}
+      {% if key in boolean_keys %}
+      <div class="field checkbox-field">
+        <label><input type="checkbox" name="{{ key }}" value="1"{% if fields.get(key) %} checked{% endif %}> {{ key }}</label>
+      </div>
+      {% elif key in choices %}
+      <div class="field">
+        <label for="{{ key }}">{{ key }}</label>
+        <select id="{{ key }}" name="{{ key }}">
+          {% for option in choices.get(key, []) %}
+          <option value="{{ option }}"{% if fields.get(key) == option %} selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% else %}
+      <div class="field">
+        <label for="{{ key }}">{{ key }}</label>
+        <input id="{{ key }}" type="text" name="{{ key }}" value="{{ fields.get(key, '') }}">
+      </div>
+      {% endif %}
+    {% endfor %}
+    <button type="submit">Save configuration</button>
+  </form>
+</section>
+<section class="pane settings-pane">
+  <h2>Apt auto-tagging</h2>
+  <form method="post" action="/settings/apt-tag" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label><input type="checkbox" name="enabled" value="1"{% if apt_tag_enabled %} checked{% endif %}> Tag apt commits automatically</label>
+    <button type="submit">Save apt tagging</button>
+  </form>
+</section>
+{% endblock %}

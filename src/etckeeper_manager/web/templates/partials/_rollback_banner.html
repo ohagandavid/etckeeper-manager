@@ -1,0 +1,21 @@
+{% if error %}
+<div id="rollback-banner" class="rollback-banner-empty" hx-get="/partials/rollback-banner" hx-trigger="load, every 10s" hx-swap="outerHTML">
+  <p class="error" role="alert">{{ error }}</p>
+</div>
+{% elif status.rollback %}
+<section id="rollback-banner" class="rollback-banner" role="status" hx-get="/partials/rollback-banner" hx-trigger="load, every 10s" hx-swap="outerHTML">
+  <div class="rollback-banner-text">
+    <strong>Temporary rollback active</strong>
+    <span>target <code>{{ status.rollback.target_short }}</code></span>
+    <span>scope <code>{{ status.rollback.scope }}</code></span>
+    {% if status.rollback.paths %}<span>paths <code>{{ status.rollback.paths|join(", ") }}</code></span>{% endif %}
+    <span>ends in <span id="rollback-countdown" data-remaining-seconds="{{ status.rollback.remaining_seconds }}" data-server-now="{{ status.rollback.server_now }}">{{ status.rollback.remaining_seconds }}s</span></span>
+  </div>
+  <form method="post" action="/rollback/end" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="danger">End rollback now</button>
+  </form>
+</section>
+{% else %}
+<div id="rollback-banner" class="rollback-banner-empty" hx-get="/partials/rollback-banner" hx-trigger="load, every 10s" hx-swap="outerHTML" hidden></div>
+{% endif %}

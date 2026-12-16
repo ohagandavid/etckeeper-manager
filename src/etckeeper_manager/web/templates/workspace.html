@@ -1,8 +1,38 @@
 {% extends "base.html" %}
 {% block title %}Workspace - {{ app_name|default("Etckeeper Manager") }}{% endblock %}
 {% block content %}
+{% include "partials/_rollback_banner.html" %}
 {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if force_confirm %}
+<form method="post" action="/rollback/end" class="confirm-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="force" value="true">
+  <p>External changes were detected in: {{ deviation_paths|join(", ") }}</p>
+  <button type="submit" class="danger">Confirm end rollback and save backup</button>
+</form>
+{% endif %}
+<section class="pane rollback-pane">
+  <h2>Temporary rollback</h2>
+  <form id="rollback-form" method="post" action="/rollback/start" class="rollback-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="rollback-target">Target commit</label>
+    <select id="rollback-target" name="target_ref"{% if status.rollback %} disabled{% endif %}>
+      {% for commit in commits %}
+      <option value="{{ commit.sha }}">{{ commit.short or commit.sha }} {{ commit.subject }}</option>
+      {% endfor %}
+    </select>
+    <label for="rollback-scope">Scope</label>
+    <select id="rollback-scope" name="scope"{% if status.rollback %} disabled{% endif %}>
+      <option value="files">Selected files only</option>
+      <option value="all">All tracked files</option>
+    </select>
+    <label for="rollback-timeout">Timeout (minutes)</label>
+    <input id="rollback-timeout" type="number" name="timeout_minutes" value="15" min="1" max="1440"{% if status.rollback %} disabled{% endif %}>
+    <button type="submit"{% if status.rollback %} disabled{% endif %}>Start temporary rollback</button>
+  </form>
+  <p class="muted">Tick files in the tree for targeted rollback. Rollback ends automatically at the deadline.</p>
+</section>
 <div class="workspace-grid">
   <section class="pane tree-pane" aria-label="Tracked /etc tree">
     <h2>Tracked /etc files</h2>
