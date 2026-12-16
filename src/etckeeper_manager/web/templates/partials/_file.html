@@ -1,0 +1,38 @@
+{% if file %}
+<section class="file-view">
+  <h2>{{ file.path }}</h2>
+  <dl class="file-meta">
+    <dt>Ref</dt><dd>{{ file.ref }}</dd>
+    <dt>Kind</dt><dd>{{ file.kind }}</dd>
+    <dt>Mode</dt><dd>{{ file.mode or "-" }}</dd>
+    <dt>Size</dt><dd>{{ file.size }} bytes</dd>
+  </dl>
+  {% if file.truncated %}
+  <p class="notice">Content is truncated to the display limit.</p>
+  {% endif %}
+  {% if file.kind == "binary" %}
+  <p class="notice">Binary file: content cannot be displayed or edited in place.</p>
+  {% elif file.kind == "missing" %}
+  <p class="notice">This path does not exist at the selected commit or revision.</p>
+  {% elif file.kind == "symlink" %}
+  <p class="notice">Symlink target: <code>{{ file.content }}</code></p>
+  {% else %}
+  <pre class="file-content">{{ file.content }}</pre>
+  {% endif %}
+  {% if file.editable %}
+  <form method="post" action="/files/edit" class="edit-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="path" value="{{ file.path }}">
+    <label for="file-content-input">Content</label>
+    <textarea id="file-content-input" name="content" rows="16">{{ file.content }}</textarea>
+    <label for="edit-message">Commit message</label>
+    <input id="edit-message" type="text" name="message" value="" placeholder="Edit {{ file.path }} via etckeeper-manager">
+    <button type="submit" {% if status.rollback %}disabled{% endif %}>Save and commit</button>
+  </form>
+  {% elif file.kind == "file" %}
+  <p class="muted">This file is not editable in place.</p>
+  {% endif %}
+</section>
+{% else %}
+<p class="muted">Select a file from the tree to view its content and history.</p>
+{% endif %}

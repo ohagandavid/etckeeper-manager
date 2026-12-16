@@ -1,8 +1,33 @@
 {% extends "base.html" %}
 {% block title %}Workspace - {{ app_name|default("Etckeeper Manager") }}{% endblock %}
 {% block content %}
-<section class="workspace-placeholder">
-  <h1>Etckeeper Manager</h1>
-  <p>Workspace ready.</p>
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<div class="workspace-grid">
+  <section class="pane tree-pane" aria-label="Tracked /etc tree">
+    <h2>Tracked /etc files</h2>
+    <p class="tree-ref">Tree at <code>{{ tree_ref }}</code></p>
+    <div class="tree">
+      {% if tree_nodes %}
+        {% include "partials/_tree.html" %}
+      {% else %}
+        <p class="muted">No tracked files.</p>
+      {% endif %}
+    </div>
+  </section>
+  <section class="pane commits-pane" aria-label="Commits">
+    <h2>{% if selected_path %}History for {{ selected_path }}{% else %}Commits{% endif %}</h2>
+    {% include "partials/_commits.html" %}
+  </section>
+</div>
+<section class="pane file-pane">
+  {% include "partials/_file.html" %}
+</section>
+<form id="compare-form" class="compare-form" hx-get="/diff" hx-target="#diff-pane" hx-swap="innerHTML" method="get">
+  {% if selected_path %}<input type="hidden" name="path" value="{{ selected_path }}">{% endif %}
+  <button type="submit" {% if status.rollback %}disabled{% endif %}>Compare selected commits</button>
+</form>
+<section id="diff-pane" class="pane diff-pane">
+  <p class="muted">Select two or more commits to view a diff.</p>
 </section>
 {% endblock %}

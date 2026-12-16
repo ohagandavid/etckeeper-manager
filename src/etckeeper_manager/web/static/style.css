@@ -125,3 +125,165 @@ button:disabled {
   border: 1px solid #d0d7de;
   border-radius: 6px;
 }
+
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(320px, 2fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.pane {
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  padding: 0.9rem;
+  margin-bottom: 1rem;
+  background: #ffffff;
+}
+
+.pane h2 {
+  margin-top: 0;
+  font-size: 1rem;
+}
+
+.tree-dir {
+  margin: 0.15rem 0 0.15rem 0.5rem;
+}
+
+.tree-dir summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tree-children {
+  margin-left: 1rem;
+}
+
+.tree-file {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.15rem 0 0.15rem 0.5rem;
+  padding: 0.1rem 0.25rem;
+  border-radius: 4px;
+}
+
+.tree-file.selected {
+  background: #ddf4ff;
+}
+
+.tree-ref {
+  color: #57606a;
+  font-size: 0.85rem;
+}
+
+.symlink-marker {
+  color: #8250df;
+  font-weight: 700;
+}
+
+.commit-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.commit-row {
+  border-bottom: 1px solid #eaeef2;
+  padding-bottom: 0.5rem;
+}
+
+.commit-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.commit-sha {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  color: #57606a;
+}
+
+.commit-subject {
+  font-weight: 600;
+}
+
+.commit-meta {
+  color: #57606a;
+  font-size: 0.85rem;
+  margin: 0.2rem 0;
+}
+
+.commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.tag {
+  display: inline-block;
+  border: 1px solid #8250df;
+  color: #8250df;
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+}
+
+.file-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+}
+
+.file-meta dt {
+  font-weight: 600;
+}
+
+.file-meta dd {
+  margin: 0;
+}
+
+.file-content {
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 0.75rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+
+.edit-form {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.edit-form textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 0.5rem;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+}
+
+.edit-form input[type="text"] {
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+}
+
+.muted {
+  color: #57606a;
+}
+
+.compare-form {
+  margin-bottom: 0.75rem;
+}

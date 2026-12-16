@@ -12,7 +12,20 @@ async def test_unauth_redirect_and_htmx_401(client: AsyncClient) -> None:
     assert r.status_code == 401
 
 
-async def test_login_logout_and_csrf(client: AsyncClient, login) -> None:
+async def test_login_logout_and_csrf(client: AsyncClient, fake_helper, login) -> None:
+    fake_helper.responses.update(
+        {
+            "status": {
+                "head": None,
+                "branch": "main",
+                "dirty_paths": [],
+                "rollback": None,
+                "apt_tag_enabled": True,
+            },
+            "tree": {"ref": "HEAD", "paths": []},
+            "commits": {"commits": [], "has_more": False},
+        }
+    )
     page = await client.get("/login")
     assert page.status_code == 200 and "csrf_token" in page.text
     bad = await client.post(
