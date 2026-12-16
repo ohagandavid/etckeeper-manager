@@ -16,6 +16,17 @@ user. All root operations go through a narrow, validated helper at
 or arbitrary Git commands, and it never changes the ownership or permissions of
 `/etc/.git` or `/etc/.etckeeper`.
 
+## Agent Setup
+
+This project expects:
+
+- Pi as the agent runtime.
+- DeepSeek models: `deepseek-flash` (default) and `deepseek-v4-pro` (selective escalation).
+- `pi-subagents` for `subagent`/`workflow` orchestration and `runs.lanes` task lanes.
+- Superpowers skills for brainstorming, planning, TDD, and systematic debugging.
+
+See `AGENTS.md` for task-lane, narrow-subagent, evidence-reporting, reviewer, and RSI rules.
+
 ## Installation
 
 The one-time install must be run by you in a terminal with sudo, because the
