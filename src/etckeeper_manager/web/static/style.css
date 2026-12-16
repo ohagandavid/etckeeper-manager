@@ -128,9 +128,16 @@ button:disabled {
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(320px, 2fr);
+  grid-template-columns:
+    minmax(220px, 1fr) minmax(320px, 1.8fr) minmax(280px, 1.4fr);
   gap: 1rem;
   align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .workspace-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .pane {

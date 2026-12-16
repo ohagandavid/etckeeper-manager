@@ -60,6 +60,13 @@ async def test_workspace_renders_tree_commits_and_file(
     r = await client.get("/")
     assert r.status_code == 200 and "ssh/sshd_config" in r.text
     assert "apt-20261216-021500" in r.text and 'name="paths"' in r.text
+    assert '<details class="tree-dir">' in r.text
+    assert "<details open" not in r.text
+    assert (
+        r.text.index('class="pane tree-pane"')
+        < r.text.index('class="pane file-pane"')
+        < r.text.index('class="pane commits-pane"')
+    )
     r = await client.get("/", params={"path": "ssh/sshd_config"})
     assert r.status_code == 200 and "Port 22" in r.text
     assert (

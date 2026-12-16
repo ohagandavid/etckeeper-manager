@@ -1,7 +1,7 @@
 {% macro render_nodes(nodes, tree_ref, selected_path) -%}
   {% for node in nodes %}
     {% if node.kind == "dir" %}
-      <details open class="tree-dir">
+      <details class="tree-dir">
         <summary>{{ node.name }}/</summary>
         <div class="tree-children">{{ render_nodes(node.children, tree_ref, selected_path) }}</div>
       </details>

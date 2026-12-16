@@ -45,14 +45,14 @@
       {% endif %}
     </div>
   </section>
+  <section class="pane file-pane">
+    {% include "partials/_file.html" %}
+  </section>
   <section class="pane commits-pane" aria-label="Commits">
     <h2>{% if selected_path %}History for {{ selected_path }}{% else %}Commits{% endif %}</h2>
     {% include "partials/_commits.html" %}
   </section>
 </div>
-<section class="pane file-pane">
-  {% include "partials/_file.html" %}
-</section>
 <form id="compare-form" class="compare-form" hx-get="/diff" hx-target="#diff-pane" hx-swap="innerHTML" method="get">
   {% if selected_path %}<input type="hidden" name="path" value="{{ selected_path }}">{% endif %}
   <button type="submit" {% if status.rollback %}disabled{% endif %}>Compare selected commits</button>
