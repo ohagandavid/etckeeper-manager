@@ -8,13 +8,16 @@ def test_load_settings_from_toml(tmp_path: Path) -> None:
     config.write_text(
         '[admin]\nusername = "boss"\npassword_hash = "scrypt$1$2$3$aa$bb"\n'
         '[app]\nsession_secret = "sekret"\nhost = "127.0.0.1"\nport = 9090\n'
-        'cookie_secure = true\nsession_max_age_seconds = 60\n'
+        "cookie_secure = true\nsession_max_age_seconds = 60\n"
     )
     s = load_settings(config)
     assert s.admin_username == "boss"
     assert s.admin_password_hash == "scrypt$1$2$3$aa$bb"
     assert (s.host, s.port, s.cookie_secure, s.session_max_age_seconds) == (
-        "127.0.0.1", 9090, True, 60
+        "127.0.0.1",
+        9090,
+        True,
+        60,
     )
 
 

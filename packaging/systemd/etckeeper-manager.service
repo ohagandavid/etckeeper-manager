@@ -1,0 +1,17 @@
+[Unit]
+Description=Etckeeper Manager web interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=etckeeper-manager
+Group=etckeeper-manager
+WorkingDirectory=/opt/etckeeper-manager
+Environment=ETCKEEPER_MANAGER_CONFIG=/etc/etckeeper-manager/config.toml
+ExecStart=/opt/etckeeper-manager/.venv/bin/etckeeper-manager
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

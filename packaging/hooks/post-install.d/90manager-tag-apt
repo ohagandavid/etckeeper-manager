@@ -1,0 +1,2 @@
+#!/bin/sh
+/usr/local/libexec/etckeeper-manager-helper --tag-apt || true

@@ -25,10 +25,7 @@ def hash_password(password: str) -> str:
         p=_SCRYPT_P,
         dklen=_SCRYPT_DKLEN,
     )
-    return (
-        f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}"
-        f"${salt.hex()}${digest.hex()}"
-    )
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${digest.hex()}"
 
 
 def verify_password(password: str, encoded: str) -> bool:
@@ -44,14 +41,7 @@ def verify_password(password: str, encoded: str) -> bool:
         expected = bytes.fromhex(parts[5])
     except ValueError:
         return False
-    if (
-        n <= 0
-        or n > _MAX_SCRYPT_N
-        or r <= 0
-        or p <= 0
-        or not salt
-        or not expected
-    ):
+    if n <= 0 or n > _MAX_SCRYPT_N or r <= 0 or p <= 0 or not salt or not expected:
         return False
     try:
         digest = hashlib.scrypt(

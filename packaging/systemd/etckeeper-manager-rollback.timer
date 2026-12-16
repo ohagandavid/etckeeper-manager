@@ -1,0 +1,11 @@
+[Unit]
+Description=Reap expired temporary etckeeper rollback after boot and periodically
+
+[Timer]
+OnBootSec=2s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=etckeeper-manager-rollback.service
+
+[Install]
+WantedBy=timers.target

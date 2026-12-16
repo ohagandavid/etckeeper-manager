@@ -1,0 +1,8 @@
+[Unit]
+Description=Reap expired temporary etckeeper rollback
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/libexec/etckeeper-manager-helper --reap
