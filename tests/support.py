@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -34,6 +35,17 @@ def init_repo(path: Path) -> Path:
     git(path, "config", "user.name", "Test User")
     git(path, "config", "user.email", "test@example.com")
     return path
+
+
+def hidden_csrf(html: str) -> str:
+    """Extract the first csrf_token hidden input value from rendered HTML."""
+    input_pattern = re.compile(r'<input[^>]*name="csrf_token"[^>]*>', re.IGNORECASE)
+    value_pattern = re.compile(r'value="([^"]*)"', re.IGNORECASE)
+    for tag in input_pattern.findall(html):
+        match = value_pattern.search(tag)
+        if match:
+            return match.group(1)
+    raise AssertionError("No csrf_token hidden input found in HTML")
 
 
 def make_stub_etckeeper(path: Path) -> Path:
