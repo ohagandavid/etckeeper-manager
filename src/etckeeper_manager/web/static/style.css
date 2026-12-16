@@ -13,8 +13,7 @@
 body {
   margin: 0;
   padding: 0;
-  max-width: 1400px;
-  margin-inline: auto;
+  width: 100%;
   background: #ffffff;
   min-height: 100vh;
 }
@@ -129,12 +128,12 @@ button:disabled {
 .workspace-grid {
   display: grid;
   grid-template-columns:
-    minmax(220px, 1fr) minmax(320px, 1.8fr) minmax(280px, 1.4fr);
+    minmax(200px, 0.55fr) minmax(780px, 3fr) minmax(260px, 1.1fr);
   gap: 1rem;
   align-items: start;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1320px) {
   .workspace-grid {
     grid-template-columns: 1fr;
   }
