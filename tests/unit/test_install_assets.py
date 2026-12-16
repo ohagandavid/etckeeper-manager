@@ -58,3 +58,57 @@ def test_hook_and_systemd_assets() -> None:
     installer = (ROOT / "scripts" / "install.py").read_text()
     assert not re.search(r"chmod[^\n]*/etc/\.git", installer)
     assert not re.search(r"chown[^\n]*/etc/\.(git|etckeeper)", installer)
+
+
+def test_install_app_uses_service_accessible_python(
+    tmp_path: Path, monkeypatch
+) -> None:
+    module = _install_module()
+    app_dir = tmp_path / "opt" / "etckeeper-manager"
+    stale = app_dir / ".venv" / "bin" / "stale-python"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("old")
+    captured: dict[str, object] = {}
+
+    def fake_run(argv, env=None):
+        if env is None:
+            raise AssertionError(
+                "_install_app must pass an env with UV_PYTHON_INSTALL_DIR"
+            )
+        captured["argv"] = list(argv)
+        captured["env"] = env
+        python_dir = Path(env["UV_PYTHON_INSTALL_DIR"])
+        python = python_dir / "cpython-3.12-test" / "bin" / "python3.12"
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text("")
+        bin_dir = app_dir / ".venv" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        link = bin_dir / "python"
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        link.symlink_to(python)
+
+    monkeypatch.setattr(module, "APP_DIR", app_dir)
+    monkeypatch.setattr(module, "PROJECT_ROOT", ROOT)
+    monkeypatch.setattr(module.os, "chown", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "_copy_tree", lambda src, dst: None)
+    monkeypatch.setattr(module, "_copy_file", lambda src, dst, mode=0o644: None)
+    monkeypatch.setattr(
+        module,
+        "_ensure_accessible_root_tree",
+        lambda root: None,
+        raising=False,
+    )
+    monkeypatch.setattr(module, "_find_uv", lambda: "/fake/uv")
+    monkeypatch.setattr(module, "_run", fake_run)
+
+    module._install_app()
+
+    assert not stale.exists()
+    argv = captured["argv"]
+    assert isinstance(argv, list)
+    assert "--python" in argv and "3.12" in argv
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["UV_PYTHON_PREFERENCE"] == "only-managed"
+    assert Path(env["UV_PYTHON_INSTALL_DIR"]) == app_dir / ".python"

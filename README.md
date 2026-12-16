@@ -35,9 +35,11 @@ The installer:
 - prompts for the admin username (default `admin`) and a password of at least
   12 characters, hashes it with scrypt, and writes
   `/etc/etckeeper-manager/config.toml` (`0640 root:etckeeper-manager`);
-- copies the app into `/opt/etckeeper-manager`, installs its virtualenv with
-  `uv sync --frozen --no-dev`, and installs the stdlib-only helper package for
-  the root-owned system Python 3.11;
+- copies the app into `/opt/etckeeper-manager`, installs its Python 3.12
+  runtime and virtualenv under `/opt/etckeeper-manager` with
+  `uv sync --frozen --no-dev` so the service user can read and execute them,
+  and installs the stdlib-only helper package for the root-owned system Python
+  3.11;
 - installs and validates `/etc/sudoers.d/etckeeper-manager` allowing only the
   app user to run the no-argument helper command;
 - installs the rollback guards and apt tagging hooks into

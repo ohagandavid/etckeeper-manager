@@ -13,6 +13,7 @@ import pwd
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -99,8 +100,8 @@ def sudoers_line() -> str:
     )
 
 
-def _run(argv: Sequence[str]) -> None:
-    subprocess.run(list(argv), check=True)
+def _run(argv: Sequence[str], *, env: dict[str, str] | None = None) -> None:
+    subprocess.run(list(argv), check=True, env=env)
 
 
 def _find_uv() -> str:
@@ -157,6 +158,29 @@ def _own_root_tree(root: Path) -> None:
             path = Path(current) / name
             os.chown(path, 0, 0)
             os.chmod(path, 0o644)
+
+
+def _ensure_accessible_root_tree(root: Path) -> None:
+    """Make a root-owned runtime tree readable/executable by service users."""
+    for current, dirs, files in os.walk(root):
+        current_path = Path(current)
+        os.chown(current_path, 0, 0)
+        os.chmod(current_path, 0o755)
+        for name in dirs:
+            path = current_path / name
+            if path.is_symlink():
+                os.chown(path, 0, 0, follow_symlinks=False)
+                continue
+            os.chown(path, 0, 0)
+            os.chmod(path, 0o755)
+        for name in files:
+            path = current_path / name
+            if path.is_symlink():
+                os.chown(path, 0, 0, follow_symlinks=False)
+                continue
+            os.chown(path, 0, 0)
+            file_mode = stat.S_IMODE(path.stat().st_mode)
+            os.chmod(path, 0o755 if file_mode & 0o111 else 0o644)
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
@@ -268,17 +292,45 @@ def _install_app() -> None:
         source = PROJECT_ROOT / name
         if source.exists():
             _copy_file(source, APP_DIR / name)
+    venv_dir = APP_DIR / ".venv"
+    if venv_dir.is_symlink() or venv_dir.is_file():
+        venv_dir.unlink()
+    elif venv_dir.exists():
+        shutil.rmtree(venv_dir)
+    python_dir = APP_DIR / ".python"
+    python_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(python_dir, 0, 0)
+    os.chmod(python_dir, 0o755)
     uv = _find_uv()
+    env = os.environ.copy()
+    env["UV_PYTHON_INSTALL_DIR"] = str(python_dir)
+    env["UV_PYTHON_PREFERENCE"] = "only-managed"
     _run(
         [
             uv,
             "sync",
             "--frozen",
             "--no-dev",
+            "--python",
+            "3.12",
             "--project",
             str(APP_DIR),
-        ]
+        ],
+        env=env,
     )
+    _ensure_accessible_root_tree(APP_DIR)
+    venv_python = APP_DIR / ".venv" / "bin" / "python"
+    try:
+        resolved_python = venv_python.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"installed app virtualenv has no usable Python at {venv_python}"
+        ) from exc
+    if not resolved_python.is_relative_to(python_dir.resolve()):
+        raise RuntimeError(
+            f"app virtualenv Python {resolved_python} is outside "
+            f"service-accessible runtime directory {python_dir}"
+        )
 
 
 def _install_helper() -> None:
@@ -469,7 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _install_systemd()
         systemctl = shutil.which("systemctl") or "/bin/systemctl"
         _run([systemctl, "daemon-reload"])
-        _run([systemctl, "enable", "--now", "etckeeper-manager.service"])
+        _run([systemctl, "enable", "etckeeper-manager.service"])
+        _run([systemctl, "restart", "etckeeper-manager.service"])
         _run(
             [
                 systemctl,
