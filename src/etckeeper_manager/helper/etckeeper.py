@@ -54,10 +54,10 @@ class EtckeeperRunner:
         env["LC_ALL"] = "C"
         env["GIT_TERMINAL_PROMPT"] = "0"
         email = f"etckeeper-manager@{self.hostname}"
-        env.setdefault("GIT_AUTHOR_NAME", "etckeeper-manager")
-        env.setdefault("GIT_AUTHOR_EMAIL", email)
-        env.setdefault("GIT_COMMITTER_NAME", "etckeeper-manager")
-        env.setdefault("GIT_COMMITTER_EMAIL", email)
+        env["GIT_AUTHOR_NAME"] = "etckeeper-manager"
+        env["GIT_AUTHOR_EMAIL"] = email
+        env["GIT_COMMITTER_NAME"] = "etckeeper-manager"
+        env["GIT_COMMITTER_EMAIL"] = email
         try:
             completed = subprocess.run(
                 [self.bin, "commit", message],

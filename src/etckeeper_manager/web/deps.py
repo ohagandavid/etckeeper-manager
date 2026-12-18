@@ -54,7 +54,7 @@ def verify_csrf(request: Request, supplied: str | None) -> None:
         or not supplied
     ):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
-    if not hmac.compare_digest(token, supplied):
+    if not hmac.compare_digest(token.encode("utf-8"), supplied.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 
