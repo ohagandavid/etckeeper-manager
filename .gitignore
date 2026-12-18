@@ -15,6 +15,7 @@ htmlcov/
 
 # Local scratch / agent workspace
 .superpowers/
+.pi/
 dev-config.toml
 
 # IDE
