@@ -67,6 +67,8 @@ Do not rewrite existing code unnecessarily.
 - Use Playwright only when browser-level testing is necessary.
 - Test normal behavior, edge cases, and error handling.
 - Never claim tests passed unless they were executed successfully.
+- Run `.venv/bin/pytest -q` in CI and keep focused unit suites alongside the
+  existing integration coverage.
 
 ## 7. Code Quality
 
