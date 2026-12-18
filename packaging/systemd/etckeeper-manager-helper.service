@@ -1,0 +1,20 @@
+[Unit]
+Description=Etckeeper Manager privileged helper
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=etckeeper-manager
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/etckeeper-manager/helper.env
+ExecStart=/usr/local/libexec/etckeeper-manager-helper --serve --socket /run/etckeeper-manager/helper.sock --allowed-uid ${ETCKEEPER_MANAGER_ALLOWED_UID}
+Restart=on-failure
+RestartSec=3
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

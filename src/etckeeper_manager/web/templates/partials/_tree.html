@@ -6,10 +6,16 @@
         <div class="tree-children">{{ render_nodes(node.children, tree_ref, selected_path) }}</div>
       </details>
     {% else %}
-      <div class="tree-file{% if node.path == selected_path %} selected{% endif %}">
+      {% set status = node.status|default("committed") %}
+      {% set link_ref = node.link_ref if node.link_ref else tree_ref %}
+      <div class="tree-file status-{{ status }}{% if status == 'committed' and node.color_index is not none %} tree-color-{{ node.color_index }}{% endif %}{% if node.path == selected_path %} selected{% endif %}" data-path="{{ node.path }}"{% if status == "deleted" %} title="Deleted - present in the most recent 3 commits"{% elif status == "uncommitted" %} title="Not committed"{% elif status == "ignored" %} title="Ignored by etckeeper/git"{% elif status == "modified" %} title="Modified in the working tree{% if node.last_commit_short %} - last commit {{ node.last_commit_short }}{% endif %}"{% elif node.last_commit_short %} title="Last commit {{ node.last_commit_short }}{% if node.last_commit_at %} on {{ node.last_commit_at }}{% endif %}"{% endif %}>
+        {% if status == "deleted" %}<span class="sr-only">Deleted from worktree:</span>{% elif status == "uncommitted" %}<span class="sr-only">Not committed:</span>{% elif status == "ignored" %}<span class="sr-only">Ignored by etckeeper/git:</span>{% elif status == "modified" %}<span class="sr-only">Modified in working tree:</span>{% endif %}
+        {% if status not in ("uncommitted", "ignored") %}
         <input type="checkbox" name="paths" value="{{ node.path }}" form="rollback-form">
-        <a href="/?path={{ node.path|urlencode }}&amp;tree_ref={{ tree_ref|urlencode }}">{{ node.name }}</a>
+        {% endif %}
+        <a href="/?path={{ node.path|urlencode }}&amp;tree_ref={{ link_ref|urlencode }}">{{ node.name }}</a>
         {% if node.kind == "symlink" %}<span class="symlink-marker" title="symlink">-&gt;</span>{% endif %}
+        {% if status == "committed" and node.last_commit_short %}<span class="sr-only">Last commit {{ node.last_commit_short }}{% if node.last_commit_at %} on {{ node.last_commit_at }}{% endif %}</span>{% endif %}
       </div>
     {% endif %}
   {% endfor %}

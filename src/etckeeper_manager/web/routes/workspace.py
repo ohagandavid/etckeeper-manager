@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 from urllib.parse import urlencode
 
@@ -17,7 +18,14 @@ from etckeeper_manager.web.deps import (
     verify_csrf,
 )
 from etckeeper_manager.web.diff import parse_unified_diff
-from etckeeper_manager.web.tree import TreeNode, build_tree
+from etckeeper_manager.web.highlight import highlight_file
+from etckeeper_manager.web.tree import (
+    RAINBOW_COLOR_COUNT,
+    TreeFileEntry,
+    TreeNode,
+    TreeStatus,
+    build_tree,
+)
 
 router = APIRouter()
 
@@ -50,14 +58,57 @@ def _tree_nodes_from_payload(
     raw_paths = tree_data.get("paths")
     if not isinstance(raw_paths, list):
         return []
-    entries: list[tuple[str, str]] = []
+    entries: list[TreeFileEntry] = []
     for item in raw_paths:
         if not isinstance(item, dict):
             continue
         path = item.get("path")
         kind = item.get("kind")
-        if isinstance(path, str) and isinstance(kind, str):
-            entries.append((path, kind))
+        if not (isinstance(path, str) and isinstance(kind, str)):
+            continue
+        raw_status = item.get("status")
+        status: TreeStatus
+        if raw_status in (
+            "committed",
+            "uncommitted",
+            "modified",
+            "ignored",
+            "deleted",
+        ):
+            status = raw_status
+        else:
+            status = "committed"
+        raw_color = item.get("color_index")
+        color_index: int | None = None
+        if (
+            isinstance(raw_color, int)
+            and not isinstance(raw_color, bool)
+            and 0 <= raw_color < RAINBOW_COLOR_COUNT
+        ):
+            color_index = raw_color
+        raw_last = item.get("last_commit")
+        last_short: str | None = None
+        last_at: str | None = None
+        if isinstance(raw_last, dict):
+            raw_short = raw_last.get("short")
+            if isinstance(raw_short, str):
+                last_short = raw_short
+            raw_at = raw_last.get("committed_at")
+            if isinstance(raw_at, str):
+                last_at = raw_at
+        raw_link = item.get("link_ref")
+        link_ref = raw_link if isinstance(raw_link, str) else None
+        entries.append(
+            TreeFileEntry(
+                path=path,
+                kind=kind,
+                status=status,
+                color_index=color_index,
+                last_commit_short=last_short,
+                last_commit_at=last_at,
+                link_ref=link_ref,
+            )
+        )
     return build_tree(entries)
 
 
@@ -93,6 +144,7 @@ async def render_workspace(
     status_data: dict[str, object] | None = None
     tree_data: dict[str, object] | None = None
     commits_data: dict[str, object] | None = None
+    repo_commits_data: dict[str, object] | None = None
     file_data: dict[str, object] | None = None
     try:
         status_data = helper.call("status", {})
@@ -105,6 +157,17 @@ async def render_workspace(
                 "path": path,
             },
         )
+        if path is None:
+            repo_commits_data = commits_data
+        else:
+            repo_commits_data = helper.call(
+                "commits",
+                {
+                    "limit": COMMIT_PAGE_SIZE,
+                    "offset": 0,
+                    "path": None,
+                },
+            )
         if path is not None and load_file:
             file_data = helper.call("file_content", {"path": path, "ref": tree_ref})
     except HelperError as exc:
@@ -113,6 +176,19 @@ async def render_workspace(
             status_code = _error_status(exc)
     tree_nodes = _tree_nodes_from_payload(tree_data)
     commits, has_more = _commits_from_payload(commits_data)
+    repo_commits, _repo_has_more = _commits_from_payload(repo_commits_data)
+    file_view = file_data
+    if file_data is not None and file_data.get("kind") == "file":
+        raw_path = file_data.get("path")
+        raw_content = file_data.get("content")
+        if isinstance(raw_path, str) and isinstance(raw_content, str):
+            highlighted = await asyncio.to_thread(highlight_file, raw_path, raw_content)
+            file_view = {
+                **file_data,
+                "highlighted": highlighted.html,
+                "language": highlighted.language,
+                "language_slug": highlighted.language_slug,
+            }
     return render_template(
         request,
         "workspace.html",
@@ -121,8 +197,9 @@ async def render_workspace(
             "tree": tree_data,
             "tree_nodes": tree_nodes,
             "commits": commits,
+            "repo_commits": repo_commits,
             "has_more": has_more,
-            "file": file_data,
+            "file": file_view,
             "selected_path": path,
             "tree_ref": tree_ref,
             "offset": offset,
@@ -281,6 +358,50 @@ def _diff_sections_from_payload(
             }
         )
     return sections
+
+
+@router.post("/history/compact")
+@router.post("/compact")
+async def compact_history_action(request: Request) -> Response:
+    require_admin(request)
+    form = await request.form()
+    supplied = form.get("csrf_token")
+    verify_csrf(request, supplied if isinstance(supplied, str) else None)
+    raw_target = form.get("target_ref")
+    target_ref = raw_target if isinstance(raw_target, str) else ""
+    if not target_ref:
+        return await render_workspace(
+            request,
+            error="A target commit is required.",
+            status_code=400,
+            load_file=False,
+        )
+    helper = get_helper(request)
+    try:
+        result = helper.call("compact", {"target_ref": target_ref})
+    except HelperError as exc:
+        return await render_workspace(
+            request,
+            error=_error_message(exc),
+            status_code=_error_status(exc),
+            load_file=False,
+        )
+    if result.get("changed"):
+        combined_count = result.get("combined_count")
+        updated_tags = result.get("updated_tags")
+        notice = f"Compacted {combined_count} older commits"
+        if isinstance(updated_tags, list) and updated_tags:
+            tag_count = len(updated_tags)
+            suffix = "tag" if tag_count == 1 else "tags"
+            notice += f"; moved {tag_count} {suffix}"
+    else:
+        combined_count = result.get("combined_count")
+        if combined_count == 1:
+            notice = "Not enough older commits to compact"
+        else:
+            notice = "No older commits to compact"
+    location = "/?" + urlencode({"notice": notice})
+    return RedirectResponse(location, status_code=303)
 
 
 @router.get("/diff")

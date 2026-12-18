@@ -1,12 +1,14 @@
-"""App-side client for invoking the privileged helper."""
+"""App-side client for invoking the helper over a Unix socket."""
 
 from __future__ import annotations
 
 import json
-import subprocess
-from collections.abc import Callable, Mapping
+import socket
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Protocol, cast
 
+from etckeeper_manager.helper.constants import DEFAULT_HELPER_SOCKET
 from etckeeper_manager.helper.errors import HelperError
 
 
@@ -21,61 +23,42 @@ class HelperClient(Protocol):
 
 
 class HelperUnavailableError(Exception):
-    """Raised when the helper cannot be executed or violates the protocol."""
+    """Raised when the helper cannot be reached or violates the protocol."""
 
 
-Runner = Callable[[list[str], str, float], subprocess.CompletedProcess[str]]
-
-
-def _default_runner(
-    args: list[str], text: str, timeout: float
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        args,
-        input=text,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-
-
-class SudoHelperClient:
-    """Invoke the root helper through a no-argument sudo allowlist."""
+class UnixSocketHelperClient:
+    """Invoke helper operations through its local Unix-domain socket."""
 
     def __init__(
         self,
-        command: str = "/usr/local/libexec/etckeeper-manager-helper",
+        socket_path: str | Path = DEFAULT_HELPER_SOCKET,
         timeout: float = 30.0,
-        runner: Callable[[list[str], str, float], subprocess.CompletedProcess[str]]
-        | None = None,
     ) -> None:
-        self.command = command
+        self.socket_path = str(socket_path)
         self.timeout = timeout
-        self._runner: Runner = runner or _default_runner
 
     def call(
         self, op: str, params: Mapping[str, object] | None = None
     ) -> dict[str, object]:
-        payload = {"op": op, "params": dict(params or {})}
-        text = json.dumps(payload)
-        args = ["sudo", "-n", self.command]
+        payload = json.dumps({"op": op, "params": dict(params or {})}).encode("utf-8")
         try:
-            completed = self._runner(args, text, self.timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise HelperUnavailableError("Helper command timed out") from exc
-        except FileNotFoundError as exc:
-            raise HelperUnavailableError("sudo or helper command not found") from exc
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(self.timeout)
+                connection.connect(self.socket_path)
+                connection.sendall(payload)
+                connection.shutdown(socket.SHUT_WR)
+                chunks: list[bytes] = []
+                while chunk := connection.recv(65536):
+                    chunks.append(chunk)
+        except TimeoutError as exc:
+            raise HelperUnavailableError("Helper socket timed out") from exc
         except OSError as exc:
-            raise HelperUnavailableError(f"Failed to run helper: {exc}") from exc
-        if completed.returncode != 0:
-            stderr = (completed.stderr or "").strip()
             raise HelperUnavailableError(
-                f"Helper command failed ({completed.returncode}): {stderr}"
-            )
+                f"Failed to communicate with helper: {exc}"
+            ) from exc
         try:
-            response = json.loads(completed.stdout)
-        except (json.JSONDecodeError, TypeError) as exc:
+            response = json.loads(b"".join(chunks))
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError) as exc:
             raise HelperUnavailableError("Helper returned malformed JSON") from exc
         if not isinstance(response, dict):
             raise HelperUnavailableError("Helper returned a non-object response")

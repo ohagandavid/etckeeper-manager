@@ -12,7 +12,7 @@ _NAME_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@+^~-]*$")
 
 def validate_rel_path(path: str) -> str:
     """Validate and normalize a POSIX path relative to /etc."""
-    if not path or "\x00" in path or "\n" in path or "\r" in path:
+    if not path or "\x00" in path or "\r" in path:
         raise HelperError("INVALID_PATH", "Path must be a non-empty relative path")
     if path.startswith("/") or path.endswith("/"):
         raise HelperError("INVALID_PATH", "Path must be relative to /etc")

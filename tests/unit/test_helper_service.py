@@ -126,3 +126,275 @@ def test_update_config_commit_failure_restores_metadata(
     assert (repo / ".etckeeper").read_text() == before_metadata
     status = svc.handle("status", {})
     assert status["dirty_paths"] == []
+
+
+def test_tree_uses_current_etc_contents_and_recent_deletions(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path / "etc")
+    (repo / ".etckeeper").write_text("# metadata\n")
+    (repo / "a.conf").write_text("one\n")
+    (repo / "b.conf").write_text("keep\n")
+    (repo / "ancient.conf").write_text("gone long ago\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "one")
+    c1 = git(repo, "rev-parse", "HEAD").strip()
+
+    (repo / "ancient.conf").unlink()
+    (repo / "a.conf").write_text("two\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "two")
+
+    (repo / "a.conf").write_text("three\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "three")
+
+    (repo / "a.conf").write_text("four\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "four")
+    c4 = git(repo, "rev-parse", "HEAD").strip()
+
+    (repo / "b.conf").unlink()
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "five")
+
+    (repo / "new.conf").write_text("fresh\n")
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    raw_paths = tree["paths"]
+    assert isinstance(raw_paths, list)
+    by_path = {
+        item["path"]: item
+        for item in raw_paths
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert ".etckeeper" not in by_path and ".git" not in by_path
+
+    assert by_path["a.conf"]["status"] == "committed"
+    assert by_path["a.conf"]["color_index"] == 1
+    last_commit = by_path["a.conf"]["last_commit"]
+    assert isinstance(last_commit, dict) and last_commit["sha"] == c4
+
+    assert by_path["b.conf"]["status"] == "deleted"
+    assert by_path["b.conf"]["link_ref"] == c4
+    assert "ancient.conf" not in by_path
+
+    assert by_path["new.conf"]["status"] == "uncommitted"
+    assert by_path["new.conf"]["color_index"] is None
+    assert by_path["new.conf"]["kind"] == "file"
+
+    historical = svc.handle("tree", {"ref": c1})
+    historical_paths = {
+        item["path"]: item
+        for item in historical["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert "ancient.conf" in historical_paths
+    assert "status" not in historical_paths["ancient.conf"]
+
+    content = svc.handle("file_content", {"path": "new.conf", "ref": "HEAD"})
+    assert content["kind"] == "file"
+    assert content["content"] == "fresh\n"
+    assert content["editable"] is False
+    assert content["ref"] == "working-tree"
+
+
+def test_tree_reports_modified_and_ignored_statuses(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path / "etc")
+    (repo / ".gitignore").write_text("ignored.conf\n")
+    (repo / "clean.conf").write_text("clean\n")
+    (repo / "dirty.conf").write_text("before\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "base")
+    (repo / "dirty.conf").write_text("after\n")
+    (repo / "fresh.conf").write_text("fresh\n")
+    (repo / "ignored.conf").write_text("ignored\n")
+
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    paths = {
+        item["path"]: item
+        for item in tree["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert paths["clean.conf"]["status"] == "committed"
+    assert paths["clean.conf"]["color_index"] == 0
+    assert paths["dirty.conf"]["status"] == "modified"
+    assert paths["dirty.conf"]["color_index"] is None
+    assert paths["dirty.conf"]["last_commit"] is not None
+    assert paths["fresh.conf"]["status"] == "uncommitted"
+    assert paths["fresh.conf"]["color_index"] is None
+    assert paths["ignored.conf"]["status"] == "ignored"
+    assert paths["ignored.conf"]["color_index"] is None
+
+
+def test_file_content_uses_worktree_and_only_clean_tracked_is_editable(
+    tmp_path: Path,
+) -> None:
+    repo, _conf, svc = _service(tmp_path)
+    clean = svc.handle("file_content", {"path": "a.conf", "ref": "HEAD"})
+    assert clean["content"] == "one\n"
+    assert clean["editable"] is True
+    assert clean["ref"] == "working-tree"
+
+    (repo / "a.conf").write_text("dirty\n")
+    modified = svc.handle("file_content", {"path": "a.conf", "ref": "HEAD"})
+    assert modified["content"] == "dirty\n"
+    assert modified["editable"] is False
+
+    (repo / "untracked.conf").write_text("fresh\n")
+    untracked = svc.handle("file_content", {"path": "untracked.conf", "ref": "HEAD"})
+    assert untracked["content"] == "fresh\n"
+    assert untracked["editable"] is False
+
+
+def test_tree_hides_deleted_paths_shadowed_by_current_files(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path / "etc")
+    nested = repo / "nested"
+    nested.mkdir()
+    (nested / "old.conf").write_text("old\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "one")
+
+    (nested / "old.conf").unlink()
+    nested.rmdir()
+    (repo / "nested").write_text("now a file\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "two")
+
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    paths = {
+        item["path"]: item
+        for item in tree["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert "nested" in paths and "nested/old.conf" not in paths
+    assert paths["nested"]["status"] == "committed"
+
+
+def test_tree_includes_control_character_paths_and_uncommitted_deletions(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path / "etc")
+    (repo / "gone.conf").write_text("old\n")
+    (repo / "line\nbreak.conf").write_text("supported\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "one")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    (repo / "gone.conf").unlink()
+
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    paths = {
+        item["path"]: item
+        for item in tree["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert paths["line\nbreak.conf"]["status"] == "committed"
+    assert paths["gone.conf"]["status"] == "deleted"
+    assert paths["gone.conf"]["link_ref"] == head
+
+    current = svc.handle("file_content", {"path": "gone.conf", "ref": "HEAD"})
+    assert current["kind"] == "missing"
+    historical = svc.handle(
+        "file_content", {"path": "gone.conf", "ref": paths["gone.conf"]["link_ref"]}
+    )
+    assert historical["kind"] == "file" and historical["content"] == "old\n"
+
+
+def test_tree_lists_spaces_unicode_symlinks_and_ignored_directories(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path / "etc")
+    (repo / ".gitignore").write_text("ignored_dir/\n")
+    (repo / "with space.conf").write_text("space\n")
+    (repo / "caf\u00e9.conf").write_text("unicode\n")
+    (repo / "target.conf").write_text("target\n")
+    (repo / "link.conf").symlink_to("target.conf")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "base")
+    ignored_dir = repo / "ignored_dir"
+    ignored_dir.mkdir()
+    (ignored_dir / "nested.conf").write_text("ignored\n")
+
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    paths = {
+        item["path"]: item
+        for item in tree["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert paths["with space.conf"]["status"] == "committed"
+    assert paths["caf\u00e9.conf"]["status"] == "committed"
+    assert paths["link.conf"]["kind"] == "symlink"
+    assert paths["link.conf"]["status"] == "committed"
+    assert paths["ignored_dir/nested.conf"]["status"] == "ignored"
+    assert ".gitignore" not in paths
+
+
+def test_tree_hides_deleted_file_replaced_by_current_directory(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path / "etc")
+    (repo / "nested").write_text("was a file\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "one")
+    (repo / "nested").unlink()
+    (repo / "nested").mkdir()
+    (repo / "nested" / "child.conf").write_text("new\n")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-m", "two")
+
+    svc = HelperService(
+        HelperPaths(
+            etc_dir=repo,
+            state_dir=tmp_path / "state",
+            run_dir=tmp_path / "run",
+            etckeeper_bin=str(make_stub_etckeeper(tmp_path / "etckeeper-bin")),
+        )
+    )
+    tree = svc.handle("tree", {"ref": "HEAD"})
+    paths = {
+        item["path"]: item
+        for item in tree["paths"]
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    assert "nested" not in paths
+    assert paths["nested/child.conf"]["status"] == "committed"

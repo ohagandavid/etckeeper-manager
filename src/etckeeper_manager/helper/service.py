@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import stat
+import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from etckeeper_manager.helper.config import (
@@ -18,6 +19,7 @@ from etckeeper_manager.helper.etckeeper import EtckeeperRunner
 from etckeeper_manager.helper.files import (
     clear_staged_path,
     edit_file,
+    read_worktree_file,
     restore_file,
     restore_snapshot,
     snapshot_path,
@@ -37,6 +39,16 @@ from etckeeper_manager.helper.tagging import (
 )
 
 _MISSING = object()
+_RAINBOW_COLOR_COUNT = 7
+_RECENT_COMMIT_TREE_LIMIT = 3
+
+
+def _is_tree_path_supported(path: str) -> bool:
+    try:
+        validate_rel_path(path)
+    except HelperError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -162,6 +174,7 @@ class HelperService:
     ) -> None:
         self.paths = paths
         self.now = now
+        self._lock = threading.RLock()
         self.git = GitRepo(paths.etc_dir, git_bin=paths.git_bin)
         self.etckeeper = EtckeeperRunner(paths.etc_dir, bin=paths.etckeeper_bin)
         self.rollback = RollbackManager(
@@ -185,6 +198,7 @@ class HelperService:
             "set_apt_tag": self._op_set_apt_tag,
             "rollback_start": self._op_rollback_start,
             "rollback_end": self._op_rollback_end,
+            "compact": self._op_compact,
         }
 
     def _ensure_no_rollback(self) -> None:
@@ -196,12 +210,13 @@ class HelperService:
             )
 
     def handle(self, op: str, params: Mapping[str, object]) -> dict[str, object]:
-        handler = self._ops.get(op)
-        if handler is None:
-            raise HelperError("UNKNOWN_OP", f"Unknown helper operation: {op}")
-        if op != "rollback_end":
-            self.rollback.reap()
-        return handler(params)
+        with self._lock:
+            handler = self._ops.get(op)
+            if handler is None:
+                raise HelperError("UNKNOWN_OP", f"Unknown helper operation: {op}")
+            if op != "rollback_end":
+                self.rollback.reap()
+            return handler(params)
 
     def _op_status(self, params: Mapping[str, object]) -> dict[str, object]:
         head: dict[str, object] | None
@@ -224,18 +239,113 @@ class HelperService:
     def _op_tree(self, params: Mapping[str, object]) -> dict[str, object]:
         ref = _str_param(params, "ref", "HEAD")
         resolved = self.git.resolve_commit(ref)
-        entries = self.git.tree_entries(resolved)
-        return {
-            "ref": resolved,
-            "paths": [
-                {
-                    "path": entry.path,
-                    "mode": entry.mode,
-                    "kind": entry.kind,
-                }
-                for entry in entries
-            ],
+        if ref != "HEAD":
+            entries = self.git.tree_entries(resolved)
+            return {
+                "ref": resolved,
+                "paths": [
+                    {
+                        "path": entry.path,
+                        "mode": entry.mode,
+                        "kind": entry.kind,
+                    }
+                    for entry in entries
+                ],
+            }
+
+        head_sha = self.git.head_sha()
+        head_entries = {entry.path: entry for entry in self.git.tree_entries(head_sha)}
+        dirty_paths = set(self.git.dirty_paths())
+        ignored_paths = set(self.git.ignored_paths())
+        worktree_entries = [
+            entry
+            for entry in self.git.worktree_entries()
+            if _is_tree_path_supported(entry.path)
+        ]
+        recent_entries = {
+            path: value
+            for path, value in self.git.recent_tree_entries(
+                _RECENT_COMMIT_TREE_LIMIT
+            ).items()
+            if _is_tree_path_supported(path)
         }
+        current_paths = {entry.path for entry in worktree_entries}
+        current_prefixes: set[str] = set()
+        for path in current_paths:
+            parts = path.split("/")
+            for index in range(1, len(parts)):
+                current_prefixes.add("/".join(parts[:index]))
+        tracked_paths = [
+            entry.path for entry in worktree_entries if entry.path in head_entries
+        ]
+        last_commits = self.git.last_commits(
+            sorted(set(tracked_paths) | set(recent_entries))
+        )
+        paths: list[dict[str, object]] = []
+        for entry in worktree_entries:
+            if entry.path in head_entries:
+                mark = last_commits.get(entry.path)
+                last_commit: dict[str, object] | None = None
+                color_index: int | None = None
+                if mark is not None:
+                    last_commit = {
+                        "sha": mark.sha,
+                        "short": mark.short,
+                        "committed_at": mark.committed_at,
+                    }
+                modified = entry.path in dirty_paths
+                if not modified and mark is not None:
+                    color_index = mark.rank % _RAINBOW_COLOR_COUNT
+                paths.append(
+                    {
+                        "path": entry.path,
+                        "mode": entry.mode,
+                        "kind": entry.kind,
+                        "status": "modified" if modified else "committed",
+                        "color_index": color_index,
+                        "last_commit": last_commit,
+                        "link_ref": None,
+                    }
+                )
+            else:
+                status = "ignored" if entry.path in ignored_paths else "uncommitted"
+                paths.append(
+                    {
+                        "path": entry.path,
+                        "mode": entry.mode,
+                        "kind": entry.kind,
+                        "status": status,
+                        "color_index": None,
+                        "last_commit": None,
+                        "link_ref": None,
+                    }
+                )
+
+        def shadowed_by_current(path: str) -> bool:
+            if path in current_paths or path in current_prefixes:
+                return True
+            parts = path.split("/")
+            return any(
+                "/".join(parts[:index]) in current_paths
+                for index in range(1, len(parts))
+            )
+
+        for path, (recent_entry, commit_sha) in recent_entries.items():
+            if shadowed_by_current(path):
+                continue
+            paths.append(
+                {
+                    "path": path,
+                    "mode": recent_entry.mode,
+                    "kind": recent_entry.kind,
+                    "status": "deleted",
+                    "color_index": None,
+                    "last_commit": None,
+                    "link_ref": commit_sha,
+                }
+            )
+        paths.sort(key=lambda item: str(item["path"]))
+        return {"ref": resolved, "paths": paths}
 
     def _op_commits(self, params: Mapping[str, object]) -> dict[str, object]:
         limit = _int_param(params, "limit", 100)
@@ -256,7 +366,17 @@ class HelperService:
     def _op_file_content(self, params: Mapping[str, object]) -> dict[str, object]:
         path = _str_param(params, "path")
         ref = _str_param(params, "ref", "HEAD")
-        content = self.git.file_content(path, ref)
+        if ref != "HEAD":
+            return _file_content_dict(self.git.file_content(path, ref))
+        content = read_worktree_file(self.paths.etc_dir, path, ref="working-tree")
+        if content.kind == "file" and not content.truncated:
+            tracked = self.git.file_content(path, "HEAD")
+            if (
+                tracked.kind == "file"
+                and tracked.editable
+                and path not in self.git.dirty_paths()
+            ):
+                content = replace(content, editable=True)
         return _file_content_dict(content)
 
     def _op_edit_file(self, params: Mapping[str, object]) -> dict[str, object]:
@@ -446,6 +566,22 @@ class HelperService:
         force = _bool_param(params, "force", False)
         backup_path = self.rollback.end(force=force)
         return {"backup_path": backup_path}
+
+    def _op_compact(self, params: Mapping[str, object]) -> dict[str, object]:
+        self._ensure_no_rollback()
+        target_ref = _str_param(params, "target_ref")
+        self.git.ensure_clean()
+        result = self.git.compact_history(target_ref)
+        return {
+            "changed": result.changed,
+            "combined_count": result.combined_count,
+            "rewritten_count": result.rewritten_count,
+            "branch": result.branch,
+            "old_head": result.old_head,
+            "new_head": result.new_head,
+            "combined_sha": result.combined_sha,
+            "updated_tags": list(result.updated_tags),
+        }
 
     def reap(self) -> str | None:
         return self.rollback.reap()

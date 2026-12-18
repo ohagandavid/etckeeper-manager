@@ -11,7 +11,7 @@ from typing import Literal
 
 from etckeeper_manager.helper.errors import HelperError
 from etckeeper_manager.helper.etckeeper import EtckeeperRunner
-from etckeeper_manager.helper.git import MAX_TEXT_BYTES, GitRepo
+from etckeeper_manager.helper.git import MAX_TEXT_BYTES, FileContent, GitRepo
 from etckeeper_manager.helper.metadata import (
     apply_metadata,
     filter_metadata,
@@ -209,6 +209,119 @@ def restore_snapshot(root: Path, rel_path: str, snapshot: PathSnapshot) -> None:
         raise HelperError("WRITE_FAILED", "Missing symlink target in snapshot")
     _ensure_parent(base, target)
     os.symlink(snapshot.link_target, target)
+
+
+def read_worktree_file(
+    root: Path, rel_path: str, *, ref: str = "working-tree"
+) -> FileContent:
+    """Read a regular file or symlink from the worktree for display."""
+    normalized = validate_rel_path(rel_path)
+    _base, target = _base_and_target(root, normalized)
+    if target.is_symlink():
+        try:
+            link_target = os.readlink(target)
+        except FileNotFoundError:
+            return FileContent(
+                path=normalized,
+                ref=ref,
+                kind="missing",
+                content=None,
+                size=0,
+                mode=None,
+                editable=False,
+                truncated=False,
+            )
+        except OSError as exc:
+            raise HelperError(
+                "READ_FAILED", f"Failed to read {normalized}: {exc}"
+            ) from exc
+        data = link_target.encode("utf-8", errors="surrogateescape")
+        return FileContent(
+            path=normalized,
+            ref=ref,
+            kind="symlink",
+            content=data.decode("utf-8", errors="replace"),
+            size=len(data),
+            mode="120000",
+            editable=False,
+            truncated=False,
+        )
+    try:
+        fd = os.open(
+            target,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        )
+    except FileNotFoundError:
+        return FileContent(
+            path=normalized,
+            ref=ref,
+            kind="missing",
+            content=None,
+            size=0,
+            mode=None,
+            editable=False,
+            truncated=False,
+        )
+    except OSError as exc:
+        raise HelperError("READ_FAILED", f"Failed to read {normalized}: {exc}") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            current = os.fstat(handle.fileno())
+            if not stat.S_ISREG(current.st_mode):
+                return FileContent(
+                    path=normalized,
+                    ref=ref,
+                    kind="missing",
+                    content=None,
+                    size=0,
+                    mode=None,
+                    editable=False,
+                    truncated=False,
+                )
+            mode = "100755" if current.st_mode & 0o111 else "100644"
+            data = handle.read(MAX_TEXT_BYTES + 1)
+    except OSError as exc:
+        raise HelperError("READ_FAILED", f"Failed to read {normalized}: {exc}") from exc
+    size = current.st_size
+    truncated = len(data) > MAX_TEXT_BYTES
+    if truncated:
+        data = data[:MAX_TEXT_BYTES]
+    if b"\x00" in data:
+        return FileContent(
+            path=normalized,
+            ref=ref,
+            kind="binary",
+            content=None,
+            size=size,
+            mode=mode,
+            editable=False,
+            truncated=truncated,
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        if not truncated:
+            return FileContent(
+                path=normalized,
+                ref=ref,
+                kind="binary",
+                content=None,
+                size=size,
+                mode=mode,
+                editable=False,
+                truncated=False,
+            )
+        text = data.decode("utf-8", errors="replace")
+    return FileContent(
+        path=normalized,
+        ref=ref,
+        kind="file",
+        content=text,
+        size=size,
+        mode=mode,
+        editable=False,
+        truncated=truncated,
+    )
 
 
 def clear_staged_path(git: GitRepo, rel_path: str) -> None:

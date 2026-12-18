@@ -1,6 +1,8 @@
+import ast
 import importlib.util
 import os
 import re
+import sys
 from pathlib import Path
 
 from etckeeper_manager.core.auth import verify_password
@@ -18,18 +20,12 @@ def _install_module():
     return module
 
 
-def test_install_chrome_and_config() -> None:
+def test_install_config_rendering_and_password_hash() -> None:
     module = _install_module()
     encoded = module.hash_password("a-long-password")
     assert verify_password("a-long-password", encoded)
-    assert (
-        module.sudoers_line() == "etckeeper-manager ALL=(root) NOPASSWD: "
-        '/usr/local/libexec/etckeeper-manager-helper ""\n'
-    )
     toml = module.render_config_toml(
-        username="admin",
-        password_hash=encoded,
-        session_secret="s" * 32,
+        username="admin", password_hash=encoded, session_secret="s" * 32
     )
     assert "[admin]" in toml and 'username = "admin"' in toml and "[app]" in toml
 
@@ -45,70 +41,131 @@ def test_hook_and_systemd_assets() -> None:
     tag = ROOT / "packaging/hooks/post-install.d/90manager-tag-apt"
     assert "--record-apt-head" in record.read_text() and os.access(record, os.X_OK)
     assert "--tag-apt" in tag.read_text() and os.access(tag, os.X_OK)
-    assert os.access(
-        ROOT / "packaging/hooks/pre-commit.d/05rollback-guard",
-        os.X_OK,
-    )
+    assert os.access(ROOT / "packaging/hooks/pre-commit.d/05rollback-guard", os.X_OK)
+
+    helper = (ROOT / "packaging/systemd/etckeeper-manager-helper.service").read_text()
+    assert "User=root" in helper and "Group=root" in helper
+    assert "EnvironmentFile=/etc/etckeeper-manager/helper.env" in helper
+    assert "--serve --socket /run/etckeeper-manager/helper.sock" in helper
+    assert "--allowed-uid ${ETCKEEPER_MANAGER_ALLOWED_UID}" in helper
     app_unit = (ROOT / "packaging/systemd/etckeeper-manager.service").read_text()
+    assert "WorkingDirectory=@APP_DIR@" in app_unit
+    assert "Environment=ETCKEEPER_MANAGER_CONFIG=@CONFIG_PATH@" in app_unit
+    assert "ExecStart=@APP_DIR@/.venv/bin/etckeeper-manager" in app_unit
+    assert "WantedBy=default.target" in app_unit
     assert (
-        "User=etckeeper-manager" in app_unit and "NoNewPrivileges=true" not in app_unit
+        "User=" not in app_unit
+        and "Group=" not in app_unit
+        and "multi-user.target" not in app_unit
     )
     timer = (ROOT / "packaging/systemd/etckeeper-manager-rollback.timer").read_text()
     assert "OnBootSec=2s" in timer and "OnUnitActiveSec=15s" in timer
-    installer = (ROOT / "scripts" / "install.py").read_text()
+
+    installer = (ROOT / "scripts/install.py").read_text()
     assert not re.search(r"chmod[^\n]*/etc/\.git", installer)
-    assert not re.search(r"chown[^\n]*/etc/\.(git|etckeeper)", installer)
+    assert not re.search(r"chown[^\n]*/etc\.(git|etckeeper)", installer)
+    assert "/opt/etckeeper-manager" not in installer
+    assert "def _install_app" not in installer and "sudoers_line" not in installer
+    assert "_install_sudoers" not in installer and "SUDOERS_PATH" not in installer
+    assert "NOPASSWD:" not in installer
+    assert "SUDOERS_DROPIN.unlink" in installer
 
 
-def test_install_app_uses_service_accessible_python(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_installed_helper_only_imports_helper_package() -> None:
+    helper_dir = ROOT / "src" / "etckeeper_manager" / "helper"
+    for path in sorted(helper_dir.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module is not None:
+                if node.module.startswith("etckeeper_manager"):
+                    assert node.module.startswith("etckeeper_manager.helper"), (
+                        f"{path.name} imports non-helper module {node.module}"
+                    )
+                else:
+                    root_module = node.module.split(".")[0]
+                    assert root_module in sys.stdlib_module_names, (
+                        f"{path.name} imports non-stdlib module {node.module}"
+                    )
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("etckeeper_manager"):
+                        assert alias.name.startswith("etckeeper_manager.helper"), (
+                            f"{path.name} imports non-helper module {alias.name}"
+                        )
+                    else:
+                        root_module = alias.name.split(".")[0]
+                        assert root_module in sys.stdlib_module_names, (
+                            f"{path.name} imports non-stdlib module {alias.name}"
+                        )
+
+
+def test_create_config_rejects_symlinked_parent(tmp_path: Path) -> None:
     module = _install_module()
-    app_dir = tmp_path / "opt" / "etckeeper-manager"
-    stale = app_dir / ".venv" / "bin" / "stale-python"
-    stale.parent.mkdir(parents=True)
-    stale.write_text("old")
-    captured: dict[str, object] = {}
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "sentinel"
+    sentinel.write_text("keep")
+    (home / ".config").symlink_to(outside, target_is_directory=True)
+    config = home / ".config/etckeeper-manager/config.toml"
+    try:
+        module.create_config(config, owner=(os.getuid(), os.getgid()))
+    except RuntimeError as exc:
+        assert "unsafe" in str(exc) or "not owned" in str(exc)
+    else:
+        raise AssertionError("symlinked config parent was accepted")
+    assert sentinel.read_text() == "keep"
+    assert not (outside / "etckeeper-manager").exists()
 
-    def fake_run(argv, env=None):
-        if env is None:
-            raise AssertionError(
-                "_install_app must pass an env with UV_PYTHON_INSTALL_DIR"
-            )
-        captured["argv"] = list(argv)
-        captured["env"] = env
-        python_dir = Path(env["UV_PYTHON_INSTALL_DIR"])
-        python = python_dir / "cpython-3.12-test" / "bin" / "python3.12"
-        python.parent.mkdir(parents=True, exist_ok=True)
-        python.write_text("")
-        bin_dir = app_dir / ".venv" / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        link = bin_dir / "python"
-        if link.exists() or link.is_symlink():
-            link.unlink()
-        link.symlink_to(python)
 
-    monkeypatch.setattr(module, "APP_DIR", app_dir)
-    monkeypatch.setattr(module, "PROJECT_ROOT", ROOT)
-    monkeypatch.setattr(module.os, "chown", lambda *args, **kwargs: None)
-    monkeypatch.setattr(module, "_copy_tree", lambda src, dst: None)
-    monkeypatch.setattr(module, "_copy_file", lambda src, dst, mode=0o644: None)
-    monkeypatch.setattr(
-        module,
-        "_ensure_accessible_root_tree",
-        lambda root: None,
-        raising=False,
+def test_create_config_migrates_and_removes_legacy(tmp_path: Path) -> None:
+    module = _install_module()
+    home = tmp_path / "home"
+    home.mkdir()
+    legacy = tmp_path / "legacy.toml"
+    legacy.write_text(
+        '[admin]\nusername = "migrated"\npassword_hash = "hash"\n'
+        '[app]\nhost = "127.0.0.1"\nport = 9000\n'
     )
-    monkeypatch.setattr(module, "_find_uv", lambda: "/fake/uv")
-    monkeypatch.setattr(module, "_run", fake_run)
+    config = home / ".config/etckeeper-manager/config.toml"
+    assert module.create_config(config, legacy, owner=(os.getuid(), os.getgid())) == (
+        "127.0.0.1",
+        9000,
+    )
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert 'username = "migrated"' in config.read_text()
+    assert not legacy.exists()
 
-    module._install_app()
 
-    assert not stale.exists()
-    argv = captured["argv"]
-    assert isinstance(argv, list)
-    assert "--python" in argv and "3.12" in argv
-    env = captured["env"]
-    assert isinstance(env, dict)
-    assert env["UV_PYTHON_PREFERENCE"] == "only-managed"
-    assert Path(env["UV_PYTHON_INSTALL_DIR"]) == app_dir / ".python"
+def test_create_config_normalizes_existing_config_mode(tmp_path: Path) -> None:
+    module = _install_module()
+    home = tmp_path / "home"
+    config = home / ".config/etckeeper-manager/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[admin]\nusername = "existing"\npassword_hash = "hash"\n')
+    config.chmod(0o644)
+    assert module.create_config(config, owner=(os.getuid(), os.getgid())) == (
+        "0.0.0.0",
+        8080,
+    )
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert 'username = "existing"' in config.read_text()
+
+
+def test_create_config_rejects_symlinked_config_file(tmp_path: Path) -> None:
+    module = _install_module()
+    home = tmp_path / "home"
+    config = home / ".config/etckeeper-manager/config.toml"
+    config.parent.mkdir(parents=True)
+    outside = tmp_path / "outside.toml"
+    outside.write_text("keep")
+    config.symlink_to(outside)
+    try:
+        module.create_config(config, owner=(os.getuid(), os.getgid()))
+    except RuntimeError as exc:
+        assert "unsafe" in str(exc) or "not a regular file" in str(exc)
+    else:
+        raise AssertionError("symlinked config file was accepted")
+    assert outside.read_text() == "keep"
+    assert config.is_symlink()

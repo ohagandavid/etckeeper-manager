@@ -1,6 +1,11 @@
 {% if file %}
 <section class="file-view">
-  <h2>{{ file.path }}</h2>
+  <div class="file-header">
+    <h2>{{ file.path }}</h2>
+    {% if file.language %}
+    <span class="file-lang lang-{{ file.language_slug }}" title="Detected file type">{{ file.language }}</span>
+    {% endif %}
+  </div>
   <dl class="file-meta">
     <dt>Ref</dt><dd>{{ file.ref }}</dd>
     <dt>Kind</dt><dd>{{ file.kind }}</dd>
@@ -17,7 +22,7 @@
   {% elif file.kind == "symlink" %}
   <p class="notice">Symlink target: <code>{{ file.content }}</code></p>
   {% else %}
-  <pre class="file-content">{{ file.content }}</pre>
+  <pre class="file-content lang-{{ file.language_slug or 'plain-text' }}"><code class="highlight">{{ file.highlighted if file.highlighted is defined else file.content }}</code></pre>
   {% endif %}
   {% if file.editable %}
   <form method="post" action="/files/edit" class="edit-form">

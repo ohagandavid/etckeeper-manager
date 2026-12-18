@@ -51,7 +51,8 @@ For substantial tasks:
 7. Write or update tests.
 8. Execute the relevant tests and static checks, recording exact commands and results.
 9. Have a reviewer inspect the diff (see §11).
-10. Summarize the implementation, checks, review, and RSI retrospective.
+10. After review is complete, start or refresh the local app for the operator, listening on all interfaces (`0.0.0.0`).
+11. Summarize the implementation, checks, review, and RSI retrospective.
 
 Do not rewrite existing code unnecessarily.
 
@@ -86,6 +87,22 @@ Do not rewrite existing code unnecessarily.
 - Apply appropriate authentication and authorization.
 - Review file operations, shell commands, and database queries for security risks.
 - Do not execute destructive operations without reviewing their impact.
+- Destructive web actions must require explicit user confirmation and clearly warn about irreversible effects.
+
+### Privileged deployment review checklist
+
+When changes touch privileged installers, root services, or system-managed paths,
+verify before approval:
+
+- Paths created or managed by systemd (`RuntimeDirectory=`, config/state/log
+  directories) have explicit ownership and mode contracts enforced by code or
+  unit configuration, not only `tmpfiles.d`.
+- Service stop/disable/enable/restart transitions check return status and abort
+  on failure.
+- Package, config, unit, and hook replacements are atomic or have an explicit
+  restore path; do not use delete-then-replace.
+- Tests assert ownership, mode, rejected unsafe paths/symlinks, and failure
+  ordering before privileged mutations.
 
 ## 9. Git Workflow
 
@@ -127,7 +144,7 @@ At the end of substantial work, report:
 
 - `scout`: Use Flash for codebase exploration and dependency tracing.
 - `researcher`: Use Flash for routine documentation research.
-- `worker`: Use Flash for routine implementation. Escalate to V4 Pro for complex algorithms, multi-file refactors, difficult debugging, or architectural work.
+- `worker`: Use `gpt-6-luna` for coding and implementation jobs.
 - `reviewer`: Use Flash for routine reviews. Use V4 Pro for security-sensitive or high-impact changes.
 - `oracle`: Use V4 Pro for difficult technical decisions and independent second opinions.
 - `delegate`: Use Flash unless the task requires stronger reasoning.

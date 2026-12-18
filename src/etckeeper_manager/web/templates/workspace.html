@@ -12,52 +12,84 @@
   <button type="submit" class="danger">Confirm end rollback and save backup</button>
 </form>
 {% endif %}
-<section class="pane rollback-pane">
-  <h2>Temporary rollback</h2>
-  <form id="rollback-form" method="post" action="/rollback/start" class="rollback-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label for="rollback-target">Target commit</label>
-    <select id="rollback-target" name="target_ref"{% if status.rollback %} disabled{% endif %}>
-      {% for commit in commits %}
-      <option value="{{ commit.sha }}">{{ commit.short or commit.sha }} {{ commit.subject }}</option>
-      {% endfor %}
-    </select>
-    <label for="rollback-scope">Scope</label>
-    <select id="rollback-scope" name="scope"{% if status.rollback %} disabled{% endif %}>
-      <option value="files">Selected files only</option>
-      <option value="all">All tracked files</option>
-    </select>
-    <label for="rollback-timeout">Timeout (minutes)</label>
-    <input id="rollback-timeout" type="number" name="timeout_minutes" value="15" min="1" max="1440"{% if status.rollback %} disabled{% endif %}>
-    <button type="submit"{% if status.rollback %} disabled{% endif %}>Start temporary rollback</button>
-  </form>
-  <p class="muted">Tick files in the tree for targeted rollback. Rollback ends automatically at the deadline.</p>
-</section>
+<div class="top-actions">
+  <section class="pane rollback-pane">
+    <h2>Temporary rollback</h2>
+    <form id="rollback-form" method="post" action="/rollback/start" class="rollback-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="rollback-target" class="rollback-target-field">Target commit</label>
+      <select id="rollback-target" class="rollback-target-select" name="target_ref"{% if status.rollback %} disabled{% endif %}>
+        {% for commit in repo_commits %}
+        <option value="{{ commit.sha }}">{{ commit.short or commit.sha }} {{ commit.subject }}</option>
+        {% endfor %}
+      </select>
+      <label for="rollback-scope">Scope</label>
+      <select id="rollback-scope" name="scope"{% if status.rollback %} disabled{% endif %}>
+        <option value="files">Selected files only</option>
+        <option value="all">All tracked files</option>
+      </select>
+      <label for="rollback-timeout">Timeout (minutes)</label>
+      <input id="rollback-timeout" type="number" name="timeout_minutes" value="15" min="1" max="1440"{% if status.rollback %} disabled{% endif %}>
+      <button type="submit"{% if status.rollback %} disabled{% endif %}>Start temporary rollback</button>
+    </form>
+    <p class="muted">Tick files in the tree for targeted rollback. Rollback ends automatically at the deadline.</p>
+  </section>
+  <section class="pane compact-pane" aria-label="Repository history compaction">
+    <h2>Compact repository history</h2>
+    <form id="compact-form" class="compact-form" method="post" action="/history/compact" data-confirm="Compact older commits? This rewrites history, changes commit SHAs, and moves affected tags.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p class="muted">Applies to the entire /etc repository. All commits older than the selected commit are combined into one commit. The selected commit and newer commits are kept. This rewrites history, changes commit SHAs, and moves affected tags.</p>
+      <label for="compact-target">Keep history from commit</label>
+      <select id="compact-target" class="compact-target-select" name="target_ref"{% if status.rollback %} disabled{% endif %}>
+        {% for commit in repo_commits %}
+        <option value="{{ commit.sha }}">{{ commit.short or commit.sha }} {{ commit.subject }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit"{% if status.rollback %} disabled{% endif %}>Compact older commits</button>
+    </form>
+  </section>
+</div>
 <div class="workspace-grid">
-  <section class="pane tree-pane" aria-label="Tracked /etc tree">
-    <h2>Tracked /etc files</h2>
-    <p class="tree-ref">Tree at <code>{{ tree_ref }}</code></p>
-    <div class="tree">
+  <section class="pane tree-pane" aria-label="{% if tree_ref == 'HEAD' %}Current /etc tree{% else %}Tracked /etc tree{% endif %}">
+    <h2>{% if tree_ref == "HEAD" %}Current /etc files{% else %}Tracked /etc files{% endif %}</h2>
+    <p class="tree-ref">{% if tree_ref == "HEAD" %}Current /etc contents{% else %}Tree at <code>{{ tree_ref }}</code>{% endif %}</p>
+    {% if tree_ref == "HEAD" %}
+    <ul class="tree-legend" aria-label="Tree color legend">
+      <li class="legend-item legend-rainbow">Last commit</li>
+      <li class="legend-item legend-deleted">Deleted recently</li>
+      <li class="legend-item legend-uncommitted">Not committed</li>
+      <li class="legend-item legend-modified">Modified</li>
+      <li class="legend-item legend-ignored">Ignored by etckeeper</li>
+    </ul>
+    {% endif %}
+    <div class="tree-search" role="search">
+      <input id="tree-filter" class="tree-filter" type="search" placeholder="Filter files…" aria-label="Filter files" aria-controls="file-tree" autocomplete="off" spellcheck="false">
+      <button id="tree-filter-clear" class="tree-filter-clear" type="button" aria-label="Clear file filter" hidden>Clear</button>
+    </div>
+    <p id="tree-filter-empty" class="muted tree-filter-empty" role="status" hidden>No matching files.</p>
+    <div id="file-tree" class="tree">
       {% if tree_nodes %}
         {% include "partials/_tree.html" %}
       {% else %}
-        <p class="muted">No tracked files.</p>
+        <p class="muted">No files.</p>
       {% endif %}
     </div>
   </section>
   <section class="pane file-pane">
     {% include "partials/_file.html" %}
   </section>
-  <section class="pane commits-pane" aria-label="Commits">
-    <h2>{% if selected_path %}History for {{ selected_path }}{% else %}Commits{% endif %}</h2>
-    {% include "partials/_commits.html" %}
-  </section>
+  <div class="history-column">
+    <section class="pane commits-pane" aria-label="Commits">
+      <h2>{% if selected_path %}History for {{ selected_path }}{% else %}Commits{% endif %}</h2>
+      {% include "partials/_commits.html" %}
+      <form id="compare-form" class="compare-form" hx-get="/diff" hx-target="#diff-pane" hx-swap="innerHTML" method="get">
+        {% if selected_path %}<input type="hidden" name="path" value="{{ selected_path }}">{% endif %}
+        <button type="submit" {% if status.rollback %}disabled{% endif %}>Compare selected commits</button>
+      </form>
+    </section>
+    <section id="diff-pane" class="pane diff-pane" aria-live="polite">
+      <p class="muted">Select a file and at least two commits, then press Compare.</p>
+    </section>
+  </div>
 </div>
-<form id="compare-form" class="compare-form" hx-get="/diff" hx-target="#diff-pane" hx-swap="innerHTML" method="get">
-  {% if selected_path %}<input type="hidden" name="path" value="{{ selected_path }}">{% endif %}
-  <button type="submit" {% if status.rollback %}disabled{% endif %}>Compare selected commits</button>
-</form>
-<section id="diff-pane" class="pane diff-pane" aria-live="polite">
-  <p class="muted">Select a file and at least two commits, then press Compare.</p>
-</section>
 {% endblock %}

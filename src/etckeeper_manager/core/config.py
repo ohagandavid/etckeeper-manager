@@ -25,7 +25,7 @@ class Settings(BaseModel):
     port: int = 8080
     cookie_secure: bool = False
     session_max_age_seconds: int = 43200
-    helper_command: str = "/usr/local/libexec/etckeeper-manager-helper"
+    helper_socket: str = "/run/etckeeper-manager/helper.sock"
 
 
 def _section(data: Mapping[str, object], name: str) -> Mapping[str, object]:
@@ -78,4 +78,5 @@ def load_settings(config_path: Path | None = None) -> Settings:
         session_max_age_seconds=_int_value(
             app, "session_max_age_seconds", defaults.session_max_age_seconds
         ),
+        helper_socket=_str_value(app, "helper_socket", defaults.helper_socket),
     )

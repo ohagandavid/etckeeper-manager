@@ -4,14 +4,23 @@ from etckeeper_manager.helper.errors import HelperError
 from etckeeper_manager.helper.paths import validate_ref, validate_rel_path
 
 
-@pytest.mark.parametrize("path", ["ssh/sshd_config", "a b/c", ".hidden"])
+@pytest.mark.parametrize("path", ["ssh/sshd_config", "a b/c", ".hidden", "x\ny"])
 def test_valid_paths(path: str) -> None:
     assert validate_rel_path(path) == path
 
 
 @pytest.mark.parametrize(
     "path",
-    ["", "/etc/passwd", "../x", "a/../b", ".git/config", "a/.git", "x\ny"],
+    [
+        "",
+        "/etc/passwd",
+        "../x",
+        "a/../b",
+        ".git/config",
+        "a/.git",
+        "x\x00y",
+        "x\ry",
+    ],
 )
 def test_invalid_paths(path: str) -> None:
     with pytest.raises(HelperError):

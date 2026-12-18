@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-time root installer for Etckeeper Manager (stdlib-only, Python 3.11+)."""
+"""One-time root bootstrap for Etckeeper Manager (stdlib-only, Python 3.11+)."""
 
 from __future__ import annotations
 
@@ -22,27 +22,27 @@ from collections.abc import Sequence
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-APP_DIR = Path("/opt/etckeeper-manager")
 HELPER_LIB_DIR = Path("/usr/local/lib/etckeeper-manager")
 HELPER_PACKAGE_DIR = HELPER_LIB_DIR / "etckeeper_manager"
 HELPER_BIN = Path("/usr/local/libexec/etckeeper-manager-helper")
 MANAGER_CONFIG_DIR = Path("/etc/etckeeper-manager")
-MANAGER_CONFIG_PATH = MANAGER_CONFIG_DIR / "config.toml"
-SUDOERS_PATH = Path("/etc/sudoers.d/etckeeper-manager")
+LEGACY_CONFIG_PATH = MANAGER_CONFIG_DIR / "config.toml"
+LEGACY_APP_UNIT = Path("/etc/systemd/system/etckeeper-manager.service")
+HELPER_ENV_PATH = MANAGER_CONFIG_DIR / "helper.env"
+SUDOERS_DROPIN = Path("/etc/sudoers.d/etckeeper-manager")
 TMPFILES_PATH = Path("/etc/tmpfiles.d/etckeeper-manager.conf")
 STATE_DIR = Path("/var/lib/etckeeper-manager")
 RUN_DIR = Path("/run/etckeeper-manager")
 SYSTEMD_DIR = Path("/etc/systemd/system")
 ETCKEEPER_DIR = Path("/etc/etckeeper")
 ETCKEEPER_CONF = ETCKEEPER_DIR / "etckeeper.conf"
-APP_USER = "etckeeper-manager"
+MANAGER_GROUP = "etckeeper-manager"
 
 SCRYPT_N = 16384
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SALT_BYTES = 16
-
 IGNORE_PATTERNS = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".mypy_cache", ".ruff_cache"
 )
@@ -78,50 +78,19 @@ def render_config_toml(
 ) -> str:
     """Render the manager config TOML with safely escaped strings."""
     return (
-        "# Etckeeper Manager configuration\n"
-        "[admin]\n"
+        "# Etckeeper Manager configuration\n[admin]\n"
         f"username = {_toml_string(username)}\n"
-        f"password_hash = {_toml_string(password_hash)}\n"
-        "\n"
+        f"password_hash = {_toml_string(password_hash)}\n\n"
         "[app]\n"
         f"session_secret = {_toml_string(session_secret)}\n"
         f"host = {_toml_string(host)}\n"
-        f"port = {port}\n"
-        f"cookie_secure = {'true' if cookie_secure else 'false'}\n"
+        f"port = {port}\ncookie_secure = {'true' if cookie_secure else 'false'}\n"
         f"session_max_age_seconds = {session_max_age_seconds}\n"
     )
 
 
-def sudoers_line() -> str:
-    """Return the exact sudoers drop-in allowing only the no-arg helper."""
-    return (
-        "etckeeper-manager ALL=(root) NOPASSWD: "
-        '/usr/local/libexec/etckeeper-manager-helper ""\n'
-    )
-
-
-def _run(argv: Sequence[str], *, env: dict[str, str] | None = None) -> None:
-    subprocess.run(list(argv), check=True, env=env)
-
-
-def _find_uv() -> str:
-    env_uv = os.environ.get("UV_BIN")
-    if env_uv:
-        return env_uv
-    found = shutil.which("uv")
-    if found:
-        return found
-    sudo_user = os.environ.get("SUDO_USER")
-    if sudo_user:
-        try:
-            home = pwd.getpwnam(sudo_user).pw_dir
-        except KeyError:
-            home = ""
-        if home:
-            candidate = Path(home) / ".local" / "bin" / "uv"
-            if candidate.exists():
-                return str(candidate)
-    raise RuntimeError("uv executable not found; set UV_BIN to its path")
+def _run(argv: Sequence[str]) -> None:
+    subprocess.run(list(argv), check=True)
 
 
 def _write_text_root(
@@ -139,10 +108,7 @@ def _write_text_root(
         os.chown(temp_path, uid, gid)
         os.replace(temp_path, path)
     except Exception:
-        try:
-            temp_path.unlink()
-        except FileNotFoundError:
-            pass
+        temp_path.unlink(missing_ok=True)
         raise
 
 
@@ -157,30 +123,7 @@ def _own_root_tree(root: Path) -> None:
         for name in files:
             path = Path(current) / name
             os.chown(path, 0, 0)
-            os.chmod(path, 0o644)
-
-
-def _ensure_accessible_root_tree(root: Path) -> None:
-    """Make a root-owned runtime tree readable/executable by service users."""
-    for current, dirs, files in os.walk(root):
-        current_path = Path(current)
-        os.chown(current_path, 0, 0)
-        os.chmod(current_path, 0o755)
-        for name in dirs:
-            path = current_path / name
-            if path.is_symlink():
-                os.chown(path, 0, 0, follow_symlinks=False)
-                continue
-            os.chown(path, 0, 0)
-            os.chmod(path, 0o755)
-        for name in files:
-            path = current_path / name
-            if path.is_symlink():
-                os.chown(path, 0, 0, follow_symlinks=False)
-                continue
-            os.chown(path, 0, 0)
-            file_mode = stat.S_IMODE(path.stat().st_mode)
-            os.chmod(path, 0o755 if file_mode & 0o111 else 0o644)
+            os.chmod(path, 0o755 if path.stat().st_mode & 0o111 else 0o644)
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
@@ -191,68 +134,63 @@ def _copy_tree(src: Path, dst: Path) -> None:
 
 def _copy_file(src: Path, dst: Path, mode: int = 0o644) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    os.chown(dst, 0, 0)
-    os.chmod(dst, mode)
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(src.read_bytes())
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chown(temp_path, 0, 0)
+        os.chmod(temp_path, mode)
+        os.replace(temp_path, dst)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def _check_prerequisites() -> None:
-    if shutil.which("etckeeper") is None:
-        raise RuntimeError("etckeeper executable not found")
-    if shutil.which("git") is None:
-        raise RuntimeError("git executable not found")
+    if shutil.which("etckeeper") is None or shutil.which("git") is None:
+        raise RuntimeError("etckeeper and git executables are required")
     if not Path("/etc/.git").is_dir():
         raise RuntimeError("/etc/.git is missing or not a directory")
     if not ETCKEEPER_CONF.is_file():
         raise RuntimeError(f"{ETCKEEPER_CONF} is missing; install etckeeper first")
-    conf_text = ETCKEEPER_CONF.read_text(encoding="utf-8")
-    if (
-        re.search(
-            r"^\s*VCS\s*=\s*['\"]?git['\"]?\s*$",
-            conf_text,
-            re.MULTILINE,
-        )
-        is None
-    ):
+    text = ETCKEEPER_CONF.read_text(encoding="utf-8")
+    if re.search(r"^\s*VCS\s*=\s*['\"]?git['\"]?\s*$", text, re.MULTILINE) is None:
         raise RuntimeError('etckeeper must be configured with VCS="git"')
 
 
-def _ensure_app_user() -> tuple[int, int]:
+def _ensure_group() -> grp.struct_group:
     try:
-        user = pwd.getpwnam(APP_USER)
-    except KeyError:
-        useradd = shutil.which("useradd") or "/usr/sbin/useradd"
-        _run(
-            [
-                useradd,
-                "--system",
-                "--user-group",
-                "--home-dir",
-                str(STATE_DIR),
-                "--no-create-home",
-                "--shell",
-                "/usr/sbin/nologin",
-                APP_USER,
-            ]
-        )
-        user = pwd.getpwnam(APP_USER)
-    try:
-        group = grp.getgrnam(APP_USER)
+        return grp.getgrnam(MANAGER_GROUP)
     except KeyError:
         groupadd = shutil.which("groupadd") or "/usr/sbin/groupadd"
-        _run([groupadd, "--system", APP_USER])
-        group = grp.getgrnam(APP_USER)
-    return user.pw_uid, group.gr_gid
+        _run([groupadd, "--system", MANAGER_GROUP])
+        return grp.getgrnam(MANAGER_GROUP)
 
 
-def _read_existing_config() -> dict[str, object]:
-    if not MANAGER_CONFIG_PATH.exists():
-        return {}
+def _add_operator_to_group(username: str, group: grp.struct_group) -> None:
+    user = pwd.getpwnam(username)
+    if group.gr_gid in os.getgrouplist(username, user.pw_gid):
+        return
+    usermod = shutil.which("usermod") or "/usr/sbin/usermod"
+    _run([usermod, "-a", "-G", MANAGER_GROUP, username])
+
+
+def _parse_config(text: str) -> dict[str, object]:
     try:
-        data = tomllib.loads(MANAGER_CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _read_config(path: Path) -> dict[str, object]:
+    try:
+        return _parse_config(path.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
 
 
 def _section(data: dict[str, object], name: str) -> dict[str, object]:
@@ -260,18 +198,14 @@ def _section(data: dict[str, object], name: str) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
-def _prompt_credentials(
-    default_username: str = "admin",
-) -> tuple[str, str]:
-    entered = input(f"Admin username [{default_username}]: ").strip()
-    username = entered or default_username
+def _prompt_credentials(default_username: str = "admin") -> tuple[str, str]:
+    username = (
+        input(f"Admin username [{default_username}]: ").strip() or default_username
+    )
     while True:
         password = getpass.getpass("Admin password (minimum 12 chars): ")
         if len(password) < 12:
-            print(
-                "Password must be at least 12 characters.",
-                file=sys.stderr,
-            )
+            print("Password must be at least 12 characters.", file=sys.stderr)
             continue
         confirm = getpass.getpass("Confirm password: ")
         if password != confirm:
@@ -280,81 +214,249 @@ def _prompt_credentials(
         return username, password
 
 
-def _install_app() -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    os.chown(APP_DIR, 0, 0)
-    os.chmod(APP_DIR, 0o755)
-    _copy_tree(
-        PROJECT_ROOT / "src" / "etckeeper_manager",
-        APP_DIR / "src" / "etckeeper_manager",
-    )
-    for name in ("pyproject.toml", "uv.lock", "README.md"):
-        source = PROJECT_ROOT / name
-        if source.exists():
-            _copy_file(source, APP_DIR / name)
-    venv_dir = APP_DIR / ".venv"
-    if venv_dir.is_symlink() or venv_dir.is_file():
-        venv_dir.unlink()
-    elif venv_dir.exists():
-        shutil.rmtree(venv_dir)
-    python_dir = APP_DIR / ".python"
-    python_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(python_dir, 0, 0)
-    os.chmod(python_dir, 0o755)
-    uv = _find_uv()
-    env = os.environ.copy()
-    env["UV_PYTHON_INSTALL_DIR"] = str(python_dir)
-    env["UV_PYTHON_PREFERENCE"] = "only-managed"
-    _run(
-        [
-            uv,
-            "sync",
-            "--frozen",
-            "--no-dev",
-            "--python",
-            "3.12",
-            "--project",
-            str(APP_DIR),
-        ],
-        env=env,
-    )
-    _ensure_accessible_root_tree(APP_DIR)
-    venv_python = APP_DIR / ".venv" / "bin" / "python"
+def _open_parent_dir_fd(path: Path, owner: tuple[int, int] | None) -> int:
+    """Open path's parent directory without following any symlink components."""
+    normalized = Path(os.path.normpath(str(path.expanduser())))
+    if not normalized.is_absolute() or not normalized.name:
+        raise ValueError("config path must be an absolute file path")
+    parent_parts = normalized.parent.parts[1:]
     try:
-        resolved_python = venv_python.resolve(strict=True)
+        directory_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     except OSError as exc:
-        raise RuntimeError(
-            f"installed app virtualenv has no usable Python at {venv_python}"
-        ) from exc
-    if not resolved_python.is_relative_to(python_dir.resolve()):
-        raise RuntimeError(
-            f"app virtualenv Python {resolved_python} is outside "
-            f"service-accessible runtime directory {python_dir}"
+        raise RuntimeError(f"cannot open filesystem root: {exc}") from exc
+    try:
+        for index, part in enumerate(parent_parts):
+            is_final = index == len(parent_parts) - 1
+            try:
+                child_fd = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=directory_fd,
+                )
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=directory_fd)
+                child_fd = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=directory_fd,
+                )
+                if owner is not None:
+                    os.fchown(child_fd, owner[0], owner[1])
+                os.fchmod(child_fd, 0o700 if (is_final or part == ".config") else 0o755)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"unsafe config parent component {part!r}: {exc}"
+                ) from exc
+            if owner is not None and (is_final or part == ".config"):
+                component_stat = os.fstat(child_fd)
+                if component_stat.st_uid != owner[0]:
+                    os.close(child_fd)
+                    raise RuntimeError(
+                        f"config parent {part!r} is not owned by the operator"
+                    )
+            if is_final:
+                os.fchmod(child_fd, 0o700)
+            os.close(directory_fd)
+            directory_fd = child_fd
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
+
+def _read_regular_at(
+    parent_fd: int, name: str, owner: tuple[int, int] | None = None
+) -> str | None:
+    try:
+        file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"unsafe config file {name!r}: {exc}") from exc
+    try:
+        file_stat = os.fstat(file_fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise RuntimeError(f"config path {name!r} is not a regular file")
+        if owner is not None:
+            if file_stat.st_uid != owner[0] or file_stat.st_gid != owner[1]:
+                os.fchown(file_fd, owner[0], owner[1])
+            if stat.S_IMODE(file_stat.st_mode) != 0o600:
+                os.fchmod(file_fd, 0o600)
+        with os.fdopen(file_fd, "r", encoding="utf-8") as handle:
+            file_fd = -1
+            return handle.read()
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
+def _write_regular_at(
+    parent_fd: int,
+    name: str,
+    content: str,
+    owner: tuple[int, int] | None,
+) -> None:
+    temp_name = f".{name}.{secrets.token_hex(8)}"
+    file_fd = os.open(
+        temp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o600,
+        dir_fd=parent_fd,
+    )
+    try:
+        with os.fdopen(file_fd, "w", encoding="utf-8", closefd=False) as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(file_fd)
+        if owner is not None:
+            os.fchown(file_fd, owner[0], owner[1])
+        os.fchmod(file_fd, 0o600)
+    except BaseException:
+        os.close(file_fd)
+        try:
+            os.unlink(temp_name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
+    os.close(file_fd)
+    try:
+        os.replace(temp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except BaseException:
+        try:
+            os.unlink(temp_name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _remove_legacy_config(existing_path: Path | None, path: Path) -> None:
+    if existing_path is None:
+        return
+    if os.path.normpath(os.path.abspath(str(existing_path))) == os.path.normpath(
+        os.path.abspath(str(path))
+    ):
+        return
+    existing_path.unlink(missing_ok=True)
+
+
+def create_config(
+    path: Path,
+    existing_path: Path | None = None,
+    *,
+    reset_admin: bool = False,
+    owner: tuple[int, int] | None = None,
+) -> tuple[str, int]:
+    """Create a user config, migrating settings when a prior config exists."""
+    normalized_path = Path(os.path.normpath(str(path.expanduser())))
+    parent_fd = _open_parent_dir_fd(normalized_path, owner)
+    try:
+        destination_text = _read_regular_at(parent_fd, normalized_path.name, owner)
+        destination_exists = destination_text is not None
+        legacy_text: str | None = None
+        if (
+            not destination_exists
+            and existing_path is not None
+            and existing_path.is_file()
+        ):
+            try:
+                legacy_text = existing_path.read_text(encoding="utf-8")
+            except OSError:
+                legacy_text = None
+        source_text = destination_text if destination_exists else legacy_text
+        existing = _parse_config(source_text) if source_text is not None else {}
+        admin, app = _section(existing, "admin"), _section(existing, "app")
+        if destination_exists and not reset_admin:
+            _remove_legacy_config(existing_path, normalized_path)
+            return _config_bind(app)
+        if legacy_text is not None and not reset_admin:
+            _write_regular_at(parent_fd, normalized_path.name, legacy_text, owner)
+            _remove_legacy_config(existing_path, normalized_path)
+            return _config_bind(app)
+        username_default = (
+            admin.get("username") if isinstance(admin.get("username"), str) else "admin"
         )
+        username, password = _prompt_credentials(username_default)
+        session_secret = app.get("session_secret")
+        host, port = _config_bind(app)
+        content = render_config_toml(
+            username=username,
+            password_hash=hash_password(password),
+            session_secret=session_secret
+            if isinstance(session_secret, str) and session_secret
+            else secrets.token_urlsafe(48),
+            host=host,
+            port=port,
+            cookie_secure=app.get("cookie_secure")
+            if isinstance(app.get("cookie_secure"), bool)
+            else False,
+            session_max_age_seconds=app.get("session_max_age_seconds")
+            if isinstance(app.get("session_max_age_seconds"), int)
+            else 43200,
+        )
+        _write_regular_at(parent_fd, normalized_path.name, content, owner)
+        _remove_legacy_config(existing_path, normalized_path)
+        return host, port
+    finally:
+        os.close(parent_fd)
+
+
+def _config_bind(app: dict[str, object]) -> tuple[str, int]:
+    host = (
+        app.get("host")
+        if isinstance(app.get("host"), str) and app.get("host")
+        else "0.0.0.0"
+    )
+    port_value = app.get("port")
+    port = (
+        port_value
+        if isinstance(port_value, int) and not isinstance(port_value, bool)
+        else 8080
+    )
+    return host, port
 
 
 def _install_helper() -> None:
     HELPER_LIB_DIR.mkdir(parents=True, exist_ok=True)
     os.chown(HELPER_LIB_DIR, 0, 0)
     os.chmod(HELPER_LIB_DIR, 0o755)
-    _copy_tree(
-        PROJECT_ROOT / "src" / "etckeeper_manager" / "helper",
-        HELPER_PACKAGE_DIR / "helper",
-    )
-    _write_text_root(
-        HELPER_PACKAGE_DIR / "__init__.py",
-        '"""Installed stdlib-only helper package."""\n',
-        0o644,
-    )
-    _own_root_tree(HELPER_PACKAGE_DIR)
+    staging_dir = HELPER_LIB_DIR / f".etckeeper_manager.{os.getpid()}"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    try:
+        staging_dir.mkdir(mode=0o755)
+        _copy_tree(
+            PROJECT_ROOT / "src" / "etckeeper_manager" / "helper",
+            staging_dir / "helper",
+        )
+        _write_text_root(
+            staging_dir / "__init__.py",
+            '"""Installed stdlib-only helper package."""\n',
+            0o644,
+        )
+        _own_root_tree(staging_dir)
+        backup_dir = HELPER_LIB_DIR / f".etckeeper_manager.old.{os.getpid()}"
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        had_existing = HELPER_PACKAGE_DIR.exists()
+        if had_existing:
+            os.replace(HELPER_PACKAGE_DIR, backup_dir)
+        try:
+            os.replace(staging_dir, HELPER_PACKAGE_DIR)
+        except BaseException:
+            if had_existing and backup_dir.exists():
+                os.replace(backup_dir, HELPER_PACKAGE_DIR)
+            raise
+        if had_existing:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
     HELPER_BIN.parent.mkdir(parents=True, exist_ok=True)
     os.chown(HELPER_BIN.parent, 0, 0)
     os.chmod(HELPER_BIN.parent, 0o755)
     wrapper = (
-        "#!/bin/sh\n"
-        "set -eu\n"
-        "exec /usr/bin/python3 -I -c "
-        "'import sys; "
+        "#!/bin/sh\nset -eu\n"
+        "exec /usr/bin/python3 -I -c 'import sys; "
         'sys.path.insert(0, "/usr/local/lib/etckeeper-manager"); '
         "from etckeeper_manager.helper.cli import main; "
         'raise SystemExit(main())\' "$@"\n'
@@ -362,182 +464,108 @@ def _install_helper() -> None:
     _write_text_root(HELPER_BIN, wrapper, 0o755)
 
 
-def _install_sudoers() -> None:
-    SUDOERS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=".etckeeper-manager.", dir=SUDOERS_PATH.parent
-    )
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(sudoers_line())
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp_path, 0o440)
-        os.chown(temp_path, 0, 0)
-        visudo = shutil.which("visudo") or "/usr/sbin/visudo"
-        _run([visudo, "-cf", str(temp_path)])
-        os.replace(temp_path, SUDOERS_PATH)
-    except Exception:
-        try:
-            temp_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
-    os.chown(SUDOERS_PATH, 0, 0)
-    os.chmod(SUDOERS_PATH, 0o440)
-
-
 def _install_hooks() -> None:
     hook_source = PROJECT_ROOT / "packaging" / "hooks"
-    hooks = {
-        "pre-commit.d/05rollback-guard": "pre-commit.d/05rollback-guard",
-        "pre-install.d/05rollback-guard": "pre-install.d/05rollback-guard",
-        "pre-install.d/90manager-record-head": ("pre-install.d/90manager-record-head"),
-        "post-install.d/90manager-tag-apt": ("post-install.d/90manager-tag-apt"),
-    }
-    for relative, source_relative in hooks.items():
-        _copy_file(
-            hook_source / source_relative,
-            ETCKEEPER_DIR / relative,
-            0o755,
-        )
+    hooks = (
+        "pre-commit.d/05rollback-guard",
+        "pre-install.d/05rollback-guard",
+        "pre-install.d/90manager-record-head",
+        "post-install.d/90manager-tag-apt",
+    )
+    for relative in hooks:
+        _copy_file(hook_source / relative, ETCKEEPER_DIR / relative, 0o755)
 
 
 def _install_systemd() -> None:
     SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
     for name in (
-        "etckeeper-manager.service",
+        "etckeeper-manager-helper.service",
         "etckeeper-manager-rollback.service",
         "etckeeper-manager-rollback.timer",
     ):
-        _copy_file(
-            PROJECT_ROOT / "packaging" / "systemd" / name,
-            SYSTEMD_DIR / name,
-        )
+        _copy_file(PROJECT_ROOT / "packaging" / "systemd" / name, SYSTEMD_DIR / name)
     _write_text_root(
-        TMPFILES_PATH,
-        "d /run/etckeeper-manager 0700 root root -\n",
-        0o644,
+        TMPFILES_PATH, "d /run/etckeeper-manager 0750 root etckeeper-manager -\n", 0o644
     )
-
-
-def _configure_admin(reset_admin: bool, uid: int, gid: int) -> tuple[str, int]:
-    existing = _read_existing_config()
-    existing_admin = _section(existing, "admin")
-    existing_app = _section(existing, "app")
-    if not MANAGER_CONFIG_PATH.exists() or reset_admin:
-        default_username = "admin"
-        existing_username = existing_admin.get("username")
-        if isinstance(existing_username, str) and existing_username:
-            default_username = existing_username
-        username, password = _prompt_credentials(default_username)
-        encoded = hash_password(password)
-        existing_secret = existing_app.get("session_secret")
-        session_secret = (
-            existing_secret
-            if isinstance(existing_secret, str) and existing_secret
-            else secrets.token_urlsafe(48)
-        )
-        existing_host = existing_app.get("host")
-        host = (
-            existing_host
-            if isinstance(existing_host, str) and existing_host
-            else "0.0.0.0"
-        )
-        existing_port = existing_app.get("port")
-        port = (
-            existing_port
-            if isinstance(existing_port, int) and not isinstance(existing_port, bool)
-            else 8080
-        )
-        existing_secure = existing_app.get("cookie_secure")
-        cookie_secure = existing_secure if isinstance(existing_secure, bool) else False
-        existing_age = existing_app.get("session_max_age_seconds")
-        session_max_age = (
-            existing_age
-            if isinstance(existing_age, int) and not isinstance(existing_age, bool)
-            else 43200
-        )
-        config_text = render_config_toml(
-            username=username,
-            password_hash=encoded,
-            session_secret=session_secret,
-            host=host,
-            port=port,
-            cookie_secure=cookie_secure,
-            session_max_age_seconds=session_max_age,
-        )
-        _write_text_root(MANAGER_CONFIG_PATH, config_text, 0o640, 0, gid)
-        return host, port
-    os.chown(MANAGER_CONFIG_PATH, 0, gid)
-    os.chmod(MANAGER_CONFIG_PATH, 0o640)
-    existing_host = existing_app.get("host")
-    host = (
-        existing_host if isinstance(existing_host, str) and existing_host else "0.0.0.0"
-    )
-    existing_port = existing_app.get("port")
-    port = (
-        existing_port
-        if isinstance(existing_port, int) and not isinstance(existing_port, bool)
-        else 8080
-    )
-    return host, port
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Install Etckeeper Manager system files and services."
+        description="Bootstrap Etckeeper Manager helper and system files."
     )
     parser.add_argument(
         "--reset-admin",
         action="store_true",
         help="Prompt for a new admin username/password and rewrite config",
     )
+    parser.add_argument("--user", help="Operator account that will run the app")
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
-        print(
-            "This installer must be run as root (use sudo).",
-            file=sys.stderr,
-        )
+        print("This installer must be run as root.", file=sys.stderr)
         return 1
     try:
+        username = args.user or os.environ.get("SUDO_USER")
+        if not username:
+            raise RuntimeError(
+                "operator username is required; pass --user or run through a root "
+                "bootstrap environment with SUDO_USER set"
+            )
+        try:
+            operator = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise RuntimeError(f"operator account {username!r} does not exist") from exc
         _check_prerequisites()
-        _uid, gid = _ensure_app_user()
+        loginctl = shutil.which("loginctl")
+        if not loginctl:
+            raise RuntimeError("loginctl is required to enable lingering")
+        group = _ensure_group()
+        _add_operator_to_group(username, group)
         MANAGER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        os.chown(MANAGER_CONFIG_DIR, 0, gid)
-        os.chmod(MANAGER_CONFIG_DIR, 0o750)
+        os.chown(MANAGER_CONFIG_DIR, 0, 0)
+        os.chmod(MANAGER_CONFIG_DIR, 0o755)
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         os.chown(STATE_DIR, 0, 0)
         os.chmod(STATE_DIR, 0o700)
         RUN_DIR.mkdir(parents=True, exist_ok=True)
-        os.chown(RUN_DIR, 0, 0)
-        os.chmod(RUN_DIR, 0o700)
-        host, port = _configure_admin(args.reset_admin, 0, gid)
-        _install_app()
-        _install_helper()
-        _install_sudoers()
-        _install_hooks()
-        _install_systemd()
-        systemctl = shutil.which("systemctl") or "/bin/systemctl"
-        _run([systemctl, "daemon-reload"])
-        _run([systemctl, "enable", "etckeeper-manager.service"])
-        _run([systemctl, "restart", "etckeeper-manager.service"])
-        _run(
-            [
-                systemctl,
-                "enable",
-                "--now",
-                "etckeeper-manager-rollback.timer",
-            ]
+        os.chown(RUN_DIR, 0, group.gr_gid)
+        os.chmod(RUN_DIR, 0o750)
+        helper_env = f"ETCKEEPER_MANAGER_ALLOWED_UID={operator.pw_uid}\n"
+        _write_text_root(HELPER_ENV_PATH, helper_env, 0o644)
+        config_path = Path(operator.pw_dir) / ".config/etckeeper-manager/config.toml"
+        host, port = create_config(
+            config_path,
+            LEGACY_CONFIG_PATH,
+            reset_admin=args.reset_admin,
+            owner=(operator.pw_uid, operator.pw_gid),
         )
+        SUDOERS_DROPIN.unlink(missing_ok=True)
+        _install_helper()
+        _install_hooks()
+        systemctl = shutil.which("systemctl") or "/bin/systemctl"
+        if LEGACY_APP_UNIT.exists():
+            _run([systemctl, "stop", "etckeeper-manager.service"])
+            _run([systemctl, "disable", "etckeeper-manager.service"])
+            LEGACY_APP_UNIT.unlink(missing_ok=True)
+        _install_systemd()
+        _run([systemctl, "daemon-reload"])
+        _run([systemctl, "enable", "etckeeper-manager-helper.service"])
+        _run([systemctl, "restart", "etckeeper-manager-helper.service"])
+        _run([systemctl, "enable", "etckeeper-manager-rollback.timer"])
+        _run([systemctl, "restart", "etckeeper-manager-rollback.timer"])
         _run([systemctl, "start", "etckeeper-manager-rollback.service"])
-        print("Etckeeper Manager installed.")
-        print(f"  Config: {MANAGER_CONFIG_PATH}")
+        _run([loginctl, "enable-linger", username])
+        print("Etckeeper Manager system bootstrap complete.")
+        print(f"  User config: {config_path}")
+        print(f"  Helper socket: {RUN_DIR / 'helper.sock'}")
         print(f"  Helper: {HELPER_BIN}")
-        print("  Service: etckeeper-manager.service (enabled/started)")
-        print("  Rollback timer: etckeeper-manager-rollback.timer")
-        print(f"  LAN URL: http://<server-ip>:{port}/ (bind {host}:{port})")
+        print(
+            f"  Next: as {username}, run python3 scripts/deploy.py "
+            "from the project checkout."
+        )
+        print(
+            f"  LAN URL after deployment: http://<server-ip>:{port}/ "
+            f"(bind {host}:{port})"
+        )
         return 0
     except Exception as exc:
         print(f"Installation failed: {exc}", file=sys.stderr)

@@ -53,6 +53,19 @@ def test_cli_json_and_guard(tmp_path: Path) -> None:
     )
 
 
+def test_cli_serve_requires_allowed_uid(monkeypatch) -> None:
+    monkeypatch.delenv("ETCKEEPER_MANAGER_ALLOWED_UID", raising=False)
+    err = StringIO()
+    assert main(["--serve"], stderr=err) == 2
+    assert "--allowed-uid UID" in err.getvalue()
+
+
+def test_cli_serve_accepts_environment_uid(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("ETCKEEPER_MANAGER_ALLOWED_UID", "not-a-uid")
+    err = StringIO()
+    assert main(["--serve", "--socket", str(tmp_path / "sock")], stderr=err) == 2
+
+
 def test_cli_apt_hooks_tag_new_commit(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     assert (

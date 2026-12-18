@@ -3,31 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TextIO
 
-from etckeeper_manager.helper.errors import HelperError
+from etckeeper_manager.helper.constants import DEFAULT_HELPER_SOCKET
+from etckeeper_manager.helper.protocol import handle_request
 from etckeeper_manager.helper.service import HelperPaths, HelperService
+from etckeeper_manager.helper.socket_server import HelperSocketServer
 
 
 def _emit_json(stream: TextIO, payload: dict[str, object]) -> None:
     stream.write(json.dumps(payload))
     stream.write("\n")
     stream.flush()
-
-
-def _error_payload(
-    code: str, message: str, details: dict[str, object] | None = None
-) -> dict[str, object]:
-    return {
-        "ok": False,
-        "error": {
-            "code": code,
-            "message": message,
-            "details": details or {},
-        },
-    }
 
 
 def _handle_protocol(
@@ -38,51 +28,14 @@ def _handle_protocol(
 ) -> int:
     raw = stdin.read()
     try:
-        request = json.loads(raw)
-    except json.JSONDecodeError:
-        _emit_json(
-            stdout,
-            _error_payload("INVALID_REQUEST", "Request is not valid JSON"),
-        )
-        return 0
-    if not isinstance(request, dict):
-        _emit_json(
-            stdout,
-            _error_payload("INVALID_REQUEST", "Request must be a JSON object"),
-        )
-        return 0
-    op = request.get("op")
-    if not isinstance(op, str) or not op:
-        _emit_json(
-            stdout,
-            _error_payload("INVALID_REQUEST", "Request is missing an op string"),
-        )
-        return 0
-    raw_params = request.get("params", {})
-    if raw_params is None:
-        raw_params = {}
-    if not isinstance(raw_params, dict):
-        _emit_json(
-            stdout,
-            _error_payload("INVALID_REQUEST", "Request params must be an object"),
-        )
-        return 0
-    params: Mapping[str, object] = raw_params
-    try:
-        data = service.handle(op, params)
-    except HelperError as exc:
-        _emit_json(
-            stdout,
-            _error_payload(exc.code, exc.message, exc.details),
-        )
-        return 0
+        response = handle_request(service, raw)
     except Exception as exc:
         print(
             f"etckeeper-manager-helper fatal error: {exc}",
             file=stderr,
         )
         return 1
-    _emit_json(stdout, {"ok": True, "data": data})
+    _emit_json(stdout, response)
     return 0
 
 
@@ -99,6 +52,40 @@ def main(
     output_stream = stdout if stdout is not None else sys.stdout
     error_stream = stderr if stderr is not None else sys.stderr
     service = HelperService(paths if paths is not None else HelperPaths())
+    if args and args[0] == "--serve":
+        socket_path = DEFAULT_HELPER_SOCKET
+        allowed_value = os.environ.get("ETCKEEPER_MANAGER_ALLOWED_UID")
+        index = 1
+        try:
+            while index < len(args):
+                option = args[index]
+                if option == "--socket" and index + 1 < len(args):
+                    socket_path = args[index + 1]
+                    index += 2
+                elif option == "--allowed-uid" and index + 1 < len(args):
+                    allowed_value = args[index + 1]
+                    index += 2
+                else:
+                    raise ValueError
+            allowed_uid = int(allowed_value) if allowed_value is not None else -1
+            if allowed_uid < 0:
+                raise ValueError
+        except ValueError:
+            print(
+                "usage: etckeeper-manager-helper --serve [--socket PATH] "
+                "[--allowed-uid UID]",
+                file=error_stream,
+            )
+            return 2
+        try:
+            with HelperSocketServer(
+                socket_path, allowed_uid, paths=paths, stderr=error_stream
+            ) as server:
+                server.serve_forever()
+        except OSError as exc:
+            print(f"etckeeper-manager-helper socket failed: {exc}", file=error_stream)
+            return 1
+        return 0
     if not args:
         return _handle_protocol(service, input_stream, output_stream, error_stream)
     if len(args) != 1:
