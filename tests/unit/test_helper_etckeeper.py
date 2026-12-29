@@ -68,7 +68,14 @@ def test_commit_uses_sanitized_environment_and_returns_head(
     runner = EtckeeperRunner(tmp_path, bin="/opt/etckeeper", hostname="host1")
     assert runner.commit("change config") == "abc123"
 
-    assert captured["command"] == ["/opt/etckeeper", "commit", "change config"]
+    assert captured["command"] == [
+        "/opt/etckeeper",
+        "commit",
+        "-d",
+        str(tmp_path.resolve()),
+        "--stdin",
+    ]
+    assert captured["input"] == "change config"
     assert captured["root"] == tmp_path
     assert captured["cwd"] == tmp_path
     assert captured["check"] is False

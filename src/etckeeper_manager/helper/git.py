@@ -221,6 +221,10 @@ class GitRepo:
             raise self._git_error(args, returncode, stderr)
         return data, False
 
+    def run_bytes(self, args: Sequence[str]) -> bytes:
+        """Preserve arbitrary file bytes in recovery patches."""
+        return self._run(args)
+
     def run_text(self, args: Sequence[str]) -> str:
         """Run git with argv args and return stdout decoded as UTF-8."""
         return self._run(args).decode("utf-8", errors="replace")
@@ -291,6 +295,20 @@ class GitRepo:
                     seen.add(other)
                     paths.append(other)
         return paths
+
+    def is_ignored(self, path: str) -> bool:
+        """Check ignore rules even for a path that does not exist yet."""
+        args = [
+            "--no-literal-pathspecs",
+            "check-ignore",
+            "-q",
+            "--",
+            "./" + validate_rel_path(path),
+        ]
+        code, _, stderr = self._run_process(args)
+        if code not in (0, 1):
+            raise self._git_error(args, code, stderr)
+        return code == 0
 
     def ignored_paths(self) -> list[str]:
         """List untracked files ignored by Git or etckeeper."""
@@ -822,6 +840,13 @@ class GitRepo:
         and committer dates preserved. The working tree and index are left
         untouched because the resulting HEAD has the same tree.
         """
+        shallow = self.run_text(["rev-parse", "--is-shallow-repository"]).strip()
+        replacements = self.run_text(["for-each-ref", "--count=1", "refs/replace"])
+        if shallow != "false" or replacements:
+            raise HelperError(
+                "UNSUPPORTED_HISTORY",
+                "Compaction requires full history without replacement objects",
+            )
         target_sha = self.resolve_commit(target_ref)
         branch = self.branch()
         if branch is None:
@@ -908,11 +933,18 @@ class GitRepo:
             rewritten_count += 1
         new_head = mapping[head_sha]
         tag_updates, updated_tags = self._tag_updates(mapping)
-        transaction = ["start", f"update {branch_ref} {new_head} {head_sha}"]
-        transaction.extend(
-            f"update {refname} {new_object} {old_object}"
-            for refname, new_object, old_object in tag_updates
-        )
+        # Keep original objects reachable even after reflog expiry. A conflicting
+        # recovery ref must abort the whole transaction, never replace a backup.
+        recovery = f"refs/etckeeper-manager/compaction/{head_sha}"
+        transaction = [
+            "start",
+            f"create {recovery}/head {head_sha}",
+            f"update {branch_ref} {new_head} {head_sha}",
+        ]
+        for refname, new_object, old_object in tag_updates:
+            tag = refname.removeprefix("refs/tags/")
+            transaction.append(f"create {recovery}/tags/{tag} {old_object}")
+            transaction.append(f"update {refname} {new_object} {old_object}")
         transaction.extend(["prepare", "commit"])
         self._run_with_input(
             ["update-ref", "--stdin"],

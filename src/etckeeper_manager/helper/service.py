@@ -18,11 +18,12 @@ from etckeeper_manager.helper.errors import HelperError
 from etckeeper_manager.helper.etckeeper import EtckeeperRunner
 from etckeeper_manager.helper.files import (
     clear_staged_path,
+    commit_change,
     edit_file,
+    metadata_snapshot_for_commit,
     read_worktree_file,
     restore_file,
     restore_snapshot,
-    snapshot_path,
     write_bytes_atomic,
 )
 from etckeeper_manager.helper.git import (
@@ -513,7 +514,10 @@ class HelperService:
         if updated_text == original_text:
             return {"changed": False, "sha": None}
         rel_path = "etckeeper/etckeeper.conf"
-        metadata_snapshot = snapshot_path(self.paths.etc_dir, ".etckeeper")
+        before = self.git.head_sha()
+        if self.git.entry_at(before, rel_path) is None:
+            raise HelperError("INVALID_PATH", "Configuration must be tracked")
+        metadata_snapshot = metadata_snapshot_for_commit(self.paths.etc_dir)
         mode = stat.S_IMODE(original_stat.st_mode)
         write_bytes_atomic(
             self.paths.etc_dir,
@@ -524,10 +528,16 @@ class HelperService:
             gid=original_stat.st_gid,
         )
         try:
-            sha = self.etckeeper.commit(
-                "Update etckeeper configuration via etckeeper-manager"
+            sha = commit_change(
+                self.git,
+                self.etckeeper,
+                "Update etckeeper configuration via etckeeper-manager",
+                before,
+                rel_path,
             )
         except Exception:
+            if self.git.head_sha() != before:
+                raise
             write_bytes_atomic(
                 self.paths.etc_dir,
                 rel_path,

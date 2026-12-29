@@ -151,8 +151,10 @@ def _worktree_entry(root: Path, rel_path: str) -> tuple[str, bytes]:
 
 def _copy_to_backup(root: Path, rel_path: str, files_dir: Path) -> None:
     kind, data = _worktree_entry(root, rel_path)
-    if kind not in ("file", "symlink"):
+    if kind == "missing":
         return
+    if kind == "other":
+        raise HelperError("ROLLBACK_BACKUP_FAILED", f"Cannot safely back up {rel_path}")
     normalized = validate_rel_path(rel_path)
     destination = files_dir / normalized
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -277,13 +279,22 @@ class RollbackManager:
             "server_now": server_now,
         }
 
-    def _restore_base_paths(self, state: RollbackState) -> None:
+    def _restore_base_paths(
+        self, state: RollbackState, base_ops: Sequence[MetadataOp]
+    ) -> None:
+        modes = {op.path for op in base_ops if op.kind == "chmod"}
         for path in state.paths:
             base_entry = self.git.entry_at(state.base_commit, path)
             if base_entry is None:
                 delete_worktree_entry(self.etc_dir, path)
             else:
-                restore_entry_from_ref(self.git, self.etc_dir, path, state.base_commit)
+                restore_entry_from_ref(
+                    self.git,
+                    self.etc_dir,
+                    path,
+                    state.base_commit,
+                    has_metadata=path in modes,
+                )
 
     def _apply_base_metadata(
         self, state: RollbackState, base_ops: Sequence[MetadataOp]
@@ -293,17 +304,33 @@ class RollbackManager:
         else:
             apply_metadata(filter_metadata(base_ops, set(state.paths)), self.etc_dir)
 
-    def _restore_base_after_failed_start(
+    def _restore_base(
         self,
         state: RollbackState,
         base_ops: Sequence[MetadataOp],
-        extra_dirs: Sequence[str],
     ) -> None:
-        self._restore_base_paths(state)
-        dirs_to_remove = list(state.created_dirs) + list(extra_dirs)
-        if dirs_to_remove:
-            remove_empty_dirs(self.etc_dir, dirs_to_remove)
+        self._ensure_base_head(state)
+        self._restore_base_paths(state, base_ops)
+        if state.created_dirs:
+            remove_empty_dirs(self.etc_dir, state.created_dirs)
         self._apply_base_metadata(state, base_ops)
+        self._ensure_base_head(state)
+        # Leave unrelated edits and newly visible untracked files in place.
+        dirty = sorted(set(state.paths).intersection(self.git.dirty_paths()))
+        if dirty:
+            raise HelperError(
+                "ROLLBACK_RESTORE_FAILED",
+                "Rollback paths differ from the base commit",
+                {"paths": dirty},
+            )
+        self._clear_state()
+
+    def _ensure_base_head(self, state: RollbackState) -> None:
+        if self.git.head_sha() != state.base_commit:
+            raise HelperError(
+                "ROLLBACK_RESTORE_FAILED",
+                "HEAD changed during rollback. Refusing to overwrite the worktree.",
+            )
 
     def start(
         self,
@@ -361,7 +388,17 @@ class RollbackManager:
             base_ops = self._metadata_ops_at(base_commit)
             target_ops = self._metadata_ops_at(target_commit)
             base_mkdirs = {op.path for op in base_ops if op.kind == "mkdir"}
+            modes = {op.path for op in target_ops if op.kind == "chmod"}
             target_mkdirs = {op.path for op in target_ops if op.kind == "mkdir"}
+            # Persist planned directory creations before applying metadata.
+            # Failure cleanup may only remove directories absent at start.
+            created_dirs: tuple[str, ...] = ()
+            if scope_value == "all":
+                created_dirs = tuple(
+                    path
+                    for path in sorted(target_mkdirs - base_mkdirs)
+                    if _worktree_entry(self.etc_dir, path)[0] == "missing"
+                )
             started_at = int(self.now())
             state = RollbackState(
                 id=uuid.uuid4().hex,
@@ -372,7 +409,18 @@ class RollbackManager:
                 timeout_seconds=timeout_seconds,
                 started_at=started_at,
                 expires_at=started_at + timeout_seconds,
+                created_dirs=created_dirs,
             )
+            # Git status omits ignored files, including dangling symlinks.
+            # Check the entire overlay before even the first write: failed-start
+            # recovery would otherwise delete an existing target-only path.
+            conflicts = self._compute_deviations(affected, base_commit)
+            if conflicts:
+                raise HelperError(
+                    "TREE_DIRTY",
+                    "Rollback paths differ from the base commit",
+                    {"paths": conflicts},
+                )
             self._write_state(state)
             try:
                 for path in affected:
@@ -385,6 +433,7 @@ class RollbackManager:
                             self.etc_dir,
                             path,
                             target_commit,
+                            has_metadata=path in modes,
                         )
                 if scope_value == "all":
                     base_only = sorted(base_mkdirs - target_mkdirs)
@@ -397,45 +446,35 @@ class RollbackManager:
                         self.etc_dir,
                     )
                 if created:
-                    state = replace(state, created_dirs=tuple(sorted(set(created))))
+                    state = replace(
+                        state,
+                        created_dirs=tuple(sorted(set(created) | set(created_dirs))),
+                    )
                     self._write_state(state)
                 return state
             except Exception as exc:
-                extra_dirs = sorted(target_mkdirs - base_mkdirs)
                 try:
-                    self._restore_base_after_failed_start(state, base_ops, extra_dirs)
+                    self._restore_base(state, base_ops)
                 except Exception as restore_exc:
-                    self._clear_state()
                     raise HelperError(
                         "ROLLBACK_APPLY_FAILED",
                         f"Rollback apply failed and restore also failed: {restore_exc}",
                         {"cause": str(exc)},
                     ) from restore_exc
-                self._clear_state()
                 raise
 
-    def _compute_deviations(self, state: RollbackState) -> list[str]:
+    def _compute_deviations(self, paths: Sequence[str], ref: str) -> list[str]:
         deviations: list[str] = []
-        state_paths = set(state.paths)
-        for path in state.paths:
-            target_entry = self.git.entry_at(state.target_commit, path)
+        for path in paths:
+            entry = self.git.entry_at(ref, path)
             actual_kind, actual_data = _worktree_entry(self.etc_dir, path)
-            if target_entry is None:
+            if entry is None:
                 if actual_kind != "missing":
                     deviations.append(path)
-                continue
-            expected_kind = "symlink" if target_entry.kind == "symlink" else "file"
-            expected_data = self.git.blob_bytes(target_entry.sha)
-            if actual_kind != expected_kind or actual_data != expected_data:
+            elif actual_kind != entry.kind or actual_data != self.git.blob_bytes(
+                entry.sha
+            ):
                 deviations.append(path)
-        for path in self.git.dirty_paths():
-            if path in state_paths or path in deviations:
-                continue
-            try:
-                validate_rel_path(path)
-            except HelperError:
-                continue
-            deviations.append(path)
         return deviations
 
     def _create_backup(self, state: RollbackState, deviations: Sequence[str]) -> str:
@@ -448,14 +487,13 @@ class RollbackManager:
             backup_dir = recovery_root / f"{base_name}-{suffix}"
             suffix += 1
         backup_dir.mkdir(mode=0o700)
-        patch = self.git.run_text(["diff", "--binary", state.target_commit, "--"])
-        (backup_dir / "changes.patch").write_text(patch, encoding="utf-8")
+        patch = self.git.run_bytes(
+            ["diff", "--binary", state.target_commit, "--", *deviations]
+        )
+        (backup_dir / "changes.patch").write_bytes(patch)
         files_dir = backup_dir / "files"
         for path in deviations:
-            try:
-                _copy_to_backup(self.etc_dir, path, files_dir)
-            except HelperError:
-                continue
+            _copy_to_backup(self.etc_dir, path, files_dir)
         payload = {
             "paths": list(deviations),
             "created_at": int(self.now()),
@@ -465,31 +503,8 @@ class RollbackManager:
         )
         return str(backup_dir)
 
-    def _cleanup_extra_paths(self, state: RollbackState) -> None:
-        state_paths = set(state.paths)
-        for path in self.git.dirty_paths():
-            if path in state_paths:
-                continue
-            try:
-                normalized = validate_rel_path(path)
-            except HelperError:
-                continue
-            base_entry = self.git.entry_at(state.base_commit, normalized)
-            if base_entry is None:
-                try:
-                    delete_worktree_entry(self.etc_dir, normalized)
-                except HelperError:
-                    continue
-            else:
-                restore_entry_from_ref(
-                    self.git,
-                    self.etc_dir,
-                    normalized,
-                    state.base_commit,
-                )
-
     def _end_locked(self, state: RollbackState, *, force: bool) -> str | None:
-        deviations = self._compute_deviations(state)
+        deviations = self._compute_deviations(state.paths, state.target_commit)
         backup_path: str | None = None
         if deviations:
             if not force:
@@ -499,20 +514,7 @@ class RollbackManager:
                     {"paths": deviations},
                 )
             backup_path = self._create_backup(state, deviations)
-        self._cleanup_extra_paths(state)
-        self._restore_base_paths(state)
-        if state.created_dirs:
-            remove_empty_dirs(self.etc_dir, state.created_dirs)
-        base_ops = self._metadata_ops_at(state.base_commit)
-        self._apply_base_metadata(state, base_ops)
-        dirty = self.git.dirty_paths()
-        if dirty:
-            raise HelperError(
-                "ROLLBACK_RESTORE_FAILED",
-                "Rollback restore did not leave a clean base tree",
-                {"paths": dirty},
-            )
-        self._clear_state()
+        self._restore_base(state, self._metadata_ops_at(state.base_commit))
         return backup_path
 
     def end(self, *, force: bool = False) -> str | None:

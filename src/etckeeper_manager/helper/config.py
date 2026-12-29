@@ -47,7 +47,22 @@ _DEFAULTS: dict[str, str | bool] = {
 
 _ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_GIT_OPTIONS_RE = re.compile(r"[A-Za-z0-9 _.,=:/@+-]*")
+_SAFE_COMMIT_OPTIONS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "-s",
+        "--signoff",
+        "-S",
+        "--gpg-sign",
+        "--no-gpg-sign",
+        "--allow-empty",
+        "--no-status",
+        "--no-edit",
+    }
+)
 
 
 def _unquote(value: str) -> str:
@@ -115,7 +130,7 @@ def _validate_updates(
                 )
             validated[key] = " ".join(tokens)
         elif key == "GIT_COMMIT_OPTIONS":
-            if _GIT_OPTIONS_RE.fullmatch(value) is None:
+            if any(token not in _SAFE_COMMIT_OPTIONS for token in value.split()):
                 raise HelperError("CONFIG_INVALID", "Invalid GIT_COMMIT_OPTIONS value")
             validated[key] = value
     return validated

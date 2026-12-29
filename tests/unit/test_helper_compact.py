@@ -53,10 +53,17 @@ def test_compact_combines_commits_older_than_selected(tmp_path: Path) -> None:
         shas[1],
     )
     git(repo, "tag", "-a", "annotated-kept", "-m", "annotated kept", shas[3])
+    original_tag = git(repo, "rev-parse", "annotated-old").strip()
     svc = _service(tmp_path, repo)
 
     result = svc.handle("compact", {"target_ref": shas[3]})
 
+    recovery = f"refs/etckeeper-manager/compaction/{shas[4]}"
+    assert git(repo, "rev-parse", f"{recovery}/head").strip() == shas[4]
+    assert git(repo, "rev-parse", f"{recovery}/tags/light-old").strip() == shas[0]
+    assert (
+        git(repo, "rev-parse", f"{recovery}/tags/annotated-old").strip() == original_tag
+    )
     assert result["changed"] is True
     assert result["combined_count"] == 3
     assert result["rewritten_count"] == 2
@@ -166,3 +173,29 @@ def test_compact_rejects_other_refs_and_non_ancestor_target(tmp_path: Path) -> N
     with pytest.raises(HelperError) as exc:
         repo_git.compact_history(orphan)
     assert exc.value.code == "INVALID_TARGET"
+
+
+def test_compaction_recovery_conflict_preserves_branch_and_tags(tmp_path: Path) -> None:
+    repo, shas, _ = _repo_with_history(tmp_path)
+    git(repo, "tag", "release", shas[0])
+    recovery = f"refs/etckeeper-manager/compaction/{shas[-1]}"
+    git(repo, "update-ref", f"{recovery}/tags/release", shas[1])
+    before = git(repo, "show-ref")
+    with pytest.raises(HelperError) as exc:
+        GitRepo(repo).compact_history(shas[3])
+    assert exc.value.code == "GIT_FAILED"
+    assert git(repo, "show-ref") == before
+
+
+@pytest.mark.parametrize("kind", ["shallow", "replace"])
+def test_compaction_requires_unmodified_full_history(tmp_path: Path, kind: str) -> None:
+    repo, shas, _ = _repo_with_history(tmp_path)
+    if kind == "shallow":
+        (repo / ".git/shallow").write_text(shas[1] + "\n")
+    else:
+        git(repo, "replace", shas[1], shas[0])
+    before = git(repo, "show-ref")
+    with pytest.raises(HelperError) as exc:
+        GitRepo(repo).compact_history(shas[3])
+    assert exc.value.code == "UNSUPPORTED_HISTORY"
+    assert git(repo, "show-ref") == before

@@ -106,7 +106,8 @@ HTTPS, and set `cookie_secure = true` in the user config when doing so.
 - **Settings**: edits a whitelist of `etckeeper.conf` options with strict
   validation because the file is sourced by root scripts: package manager
   choices, boolean options, `PUSH_REMOTE`, and `GIT_COMMIT_OPTIONS`. `VCS` is
-  read-only as `git`. Commented defaults and unrelated lines are preserved.
+  read-only as `git`. Commit options are limited to an allowlist in
+  `helper/config.py` to prevent amending history or bypassing hooks. Commented defaults and unrelated lines are preserved.
 - **Apt tagging**: when enabled (the default), apt runs that produce a new
   etckeeper commit get an annotated `apt-YYYYMMDD-HHMMSS` tag; no new commit
   means no tag. The toggle is on the Settings page.
@@ -118,6 +119,11 @@ HTTPS, and set `cookie_secure = true` in the user config when doing so.
   remote-tracking refs or stashes. Tags pointing at rewritten or combined-away
   commits are moved with the rewrite, so tags on combined-away commits point to
   the new combined commit (whose tree is the newest combined commit's tree).
+  Compaction retains the original history and tag objects locally under
+  `refs/etckeeper-manager/compaction/<old-head>/head` and
+  `refs/etckeeper-manager/compaction/<old-head>/tags/<name>`. Inspect them
+  with `git for-each-ref refs/etckeeper-manager/compaction/`. These refs keep
+  old data reachable even after garbage collection. They are not an off-host backup.
 - **Temporary rollback**: overlay selected tracked files or all tracked files
   from an older commit without moving `HEAD`, rewriting history, or committing.
   The default timeout is 15 minutes (allowed 1–1440 minutes). The absolute UTC
@@ -125,7 +131,8 @@ HTTPS, and set `cookie_secure = true` in the user config when doing so.
   survives app and machine restarts. The rollback ends manually or is restored
   automatically by the rollback timer, which runs after boot and every 15
   seconds. While active, etckeeper commits and apt runs are blocked by hooks.
-  External changes made during a rollback are reported before manual end, and
+  Unrelated edits and untracked files stay in place. External content changes
+  to overlaid paths are reported before manual end, and
   are backed up under `/var/lib/etckeeper-manager/recovery/` before being
   overwritten or removed.
 - **Reboot limitation**: if a rollback is still active and not expired across
