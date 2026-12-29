@@ -48,3 +48,40 @@ def test_apply_metadata(tmp_path: Path) -> None:
     assert created == ["empty dir"]
     assert stat.S_IMODE((tmp_path / "ssh" / "sshd_config").stat().st_mode) == 0o600
     assert (tmp_path / "empty dir").is_dir()
+
+
+def test_real_root_record_is_not_a_restore_target(tmp_path: Path) -> None:
+    ops = parse_etckeeper_metadata(
+        "maybe chmod 0755 '.'\nmaybe chgrp 'root' '.'\nmaybe chmod 0600 './a'\n"
+    )
+    assert [op.path for op in ops] == ["a"]
+
+
+def test_metadata_never_changes_link_target(tmp_path: Path) -> None:
+    target = tmp_path / "private"
+    target.write_text("private")
+    target.chmod(0o600)
+    (tmp_path / "link").symlink_to(target)
+    apply_metadata(parse_etckeeper_metadata("maybe chmod 0644 './link'"), tmp_path)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_omitted_ownership_resets_to_root(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from unittest.mock import Mock
+
+    path = tmp_path / "config"
+    path.write_text("x")
+    old = path.lstat()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    chown = Mock()
+    monkeypatch.setattr(os, "chown", chown)
+    apply_metadata(parse_etckeeper_metadata("maybe chmod 0600 './config'"), tmp_path)
+    if old.st_uid or old.st_gid:
+        chown.assert_called_once_with(
+            path,
+            0 if old.st_uid else -1,
+            0 if old.st_gid else -1,
+            follow_symlinks=False,
+        )
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

@@ -13,6 +13,7 @@ from etckeeper_manager.helper.errors import HelperError
 from etckeeper_manager.helper.etckeeper import EtckeeperRunner
 from etckeeper_manager.helper.git import MAX_TEXT_BYTES, FileContent, GitRepo
 from etckeeper_manager.helper.metadata import (
+    MetadataOp,
     apply_metadata,
     filter_metadata,
     parse_etckeeper_metadata,
@@ -79,13 +80,15 @@ def write_bytes_atomic(
     mode: int | None = None,
     uid: int | None = None,
     gid: int | None = None,
+    replace_link: bool = False,
 ) -> None:
     """Atomically write bytes to a validated path under root."""
     base, target = _base_and_target(root, rel_path)
-    if target.is_symlink():
-        raise HelperError("INVALID_PATH", "Refusing to write through a symlink")
     existing_stat: os.stat_result | None = None
-    if target.exists():
+    if target.is_symlink():
+        if not replace_link:
+            raise HelperError("INVALID_PATH", "Refusing to write through a symlink")
+    elif target.exists():
         if not target.is_file():
             raise HelperError("INVALID_PATH", "Target is not a regular file")
         existing_stat = target.stat()
@@ -112,8 +115,8 @@ def write_bytes_atomic(
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temp_path, final_mode)
         _apply_ownership(temp_path, final_uid, final_gid)
+        os.chmod(temp_path, final_mode)
         os.replace(temp_path, target)
     except HelperError:
         try:
@@ -146,7 +149,17 @@ def delete_worktree_entry(root: Path, rel_path: str) -> None:
         return
 
 
-def restore_entry_from_ref(git: GitRepo, root: Path, path: str, ref: str) -> None:
+def _replace_symlink(base: Path, target: Path, destination: str) -> None:
+    _ensure_parent(base, target)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        link = Path(staging) / "link"
+        link.symlink_to(destination)
+        os.replace(link, target)
+
+
+def restore_entry_from_ref(
+    git: GitRepo, root: Path, path: str, ref: str, *, has_metadata: bool
+) -> None:
     """Restore one tracked entry from ref into the worktree without moving HEAD."""
     normalized = validate_rel_path(path)
     entry = git.entry_at(ref, normalized)
@@ -158,13 +171,23 @@ def restore_entry_from_ref(git: GitRepo, root: Path, path: str, ref: str) -> Non
         data = git.blob_bytes(entry.sha)
         link_target = data.decode("utf-8", errors="surrogateescape")
         base, target = _base_and_target(root, normalized)
-        delete_worktree_entry(root, normalized)
-        _ensure_parent(base, target)
-        os.symlink(link_target, target)
+        _replace_symlink(base, target, link_target)
         return
     data = git.blob_bytes(entry.sha)
     mode = stat.S_IMODE(int(entry.mode, 8))
-    write_bytes_atomic(root, normalized, data, mode=mode)
+    # Publish privately until the recorded owner, group and mode are applied.
+    if has_metadata:
+        write_bytes_atomic(
+            root,
+            normalized,
+            data,
+            mode=0o600,
+            uid=os.geteuid(),
+            gid=os.getegid(),
+            replace_link=True,
+        )
+    else:
+        write_bytes_atomic(root, normalized, data, mode=mode, replace_link=True)
 
 
 def snapshot_path(root: Path, rel_path: str) -> PathSnapshot:
@@ -192,8 +215,6 @@ def restore_snapshot(root: Path, rel_path: str, snapshot: PathSnapshot) -> None:
             delete_worktree_entry(root, rel_path)
         return
     if snapshot.kind == "file":
-        if target.is_symlink():
-            delete_worktree_entry(root, rel_path)
         write_bytes_atomic(
             root,
             rel_path,
@@ -201,14 +222,12 @@ def restore_snapshot(root: Path, rel_path: str, snapshot: PathSnapshot) -> None:
             mode=snapshot.mode,
             uid=snapshot.uid,
             gid=snapshot.gid,
+            replace_link=True,
         )
         return
-    if target.is_symlink() or target.exists():
-        delete_worktree_entry(root, rel_path)
     if snapshot.link_target is None:
         raise HelperError("WRITE_FAILED", "Missing symlink target in snapshot")
-    _ensure_parent(base, target)
-    os.symlink(snapshot.link_target, target)
+    _replace_symlink(base, target, snapshot.link_target)
 
 
 def read_worktree_file(
@@ -324,6 +343,26 @@ def read_worktree_file(
     )
 
 
+def metadata_snapshot_for_commit(root: Path) -> PathSnapshot:
+    """The upstream metadata hook truncates .etckeeper in place."""
+    snapshot = snapshot_path(root, ".etckeeper")
+    if snapshot.kind == "symlink" or (
+        snapshot.kind == "file" and (root / ".etckeeper").lstat().st_nlink != 1
+    ):
+        raise HelperError("INVALID_PATH", "Unsafe .etckeeper link")
+    return snapshot
+
+
+def commit_change(
+    git: GitRepo, etckeeper: EtckeeperRunner, message: str, before: str, path: str
+) -> str:
+    """Require a new commit containing the requested worktree entry."""
+    sha = etckeeper.commit(message)
+    if sha == before or git.entry_at(sha, path) is None or path in git.dirty_paths():
+        raise HelperError("COMMIT_FAILED", f"etckeeper did not commit {path}")
+    return sha
+
+
 def clear_staged_path(git: GitRepo, rel_path: str) -> None:
     try:
         git.run_text(["reset", "-q", "--", rel_path])
@@ -331,10 +370,10 @@ def clear_staged_path(git: GitRepo, rel_path: str) -> None:
         pass
 
 
-def _apply_metadata_from_ref(git: GitRepo, root: Path, ref: str, path: str) -> None:
+def _metadata_from_ref(git: GitRepo, ref: str, path: str) -> list[MetadataOp]:
     entry = git.entry_at(ref, ".etckeeper")
     if entry is None or entry.kind != "file":
-        return
+        return []
     try:
         text = git.blob_bytes(entry.sha).decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -342,7 +381,7 @@ def _apply_metadata_from_ref(git: GitRepo, root: Path, ref: str, path: str) -> N
             "METADATA_INVALID", "Metadata file is not valid UTF-8"
         ) from exc
     ops = parse_etckeeper_metadata(text)
-    apply_metadata(filter_metadata(ops, {path}), root)
+    return filter_metadata(ops, {path})
 
 
 def edit_file(
@@ -355,7 +394,10 @@ def edit_file(
 ) -> str:
     """Validate and atomically edit a tracked text file, then commit it."""
     normalized = validate_rel_path(path)
+    if normalized == ".etckeeper":
+        raise HelperError("INVALID_PATH", "etckeeper manages its own metadata")
     git.ensure_clean()
+    before = git.head_sha()
     file_info = git.file_content(normalized, "HEAD")
     if file_info.kind == "missing":
         raise HelperError("PATH_NOT_FOUND", f"Path is not tracked: {normalized}")
@@ -374,7 +416,7 @@ def edit_file(
     snapshot = snapshot_path(root, normalized)
     if snapshot.kind != "file":
         raise HelperError("NOT_EDITABLE", "Tracked file is missing from the worktree")
-    metadata_snapshot = snapshot_path(root, ".etckeeper")
+    metadata_snapshot = metadata_snapshot_for_commit(root)
     try:
         write_bytes_atomic(
             root,
@@ -384,8 +426,11 @@ def edit_file(
             uid=snapshot.uid,
             gid=snapshot.gid,
         )
-        return etckeeper.commit(message)
+        return commit_change(git, etckeeper, message, before, normalized)
     except Exception:
+        # Later hooks can fail after Git has already committed.
+        if git.head_sha() != before:
+            raise
         restore_snapshot(root, normalized, snapshot)
         restore_snapshot(root, ".etckeeper", metadata_snapshot)
         clear_staged_path(git, normalized)
@@ -403,18 +448,38 @@ def restore_file(
 ) -> str:
     """Restore one path from source_ref and commit it via etckeeper."""
     normalized = validate_rel_path(path)
+    if normalized == ".etckeeper":
+        raise HelperError("INVALID_PATH", "etckeeper manages its own metadata")
     git.ensure_clean()
+    before = git.head_sha()
+    source_ref = git.resolve_commit(source_ref)
     if git.entry_at(source_ref, normalized) is None:
         raise HelperError(
             "PATH_NOT_FOUND", f"Path not found at source commit: {normalized}"
         )
+    if git.entry_at(before, normalized) is None:
+        _, target = _base_and_target(root, normalized)
+        if target.is_symlink() or target.exists():
+            raise HelperError("TREE_DIRTY", "Refusing to replace an untracked path")
+        if git.is_ignored(normalized):
+            raise HelperError("INVALID_PATH", "Cannot restore a Git-ignored path")
     snapshot = snapshot_path(root, normalized)
-    metadata_snapshot = snapshot_path(root, ".etckeeper")
+    metadata_snapshot = metadata_snapshot_for_commit(root)
+    ops = _metadata_from_ref(git, source_ref, normalized)
     try:
-        restore_entry_from_ref(git, root, normalized, source_ref)
-        _apply_metadata_from_ref(git, root, source_ref, normalized)
-        return etckeeper.commit(message)
+        restore_entry_from_ref(
+            git,
+            root,
+            normalized,
+            source_ref,
+            has_metadata=any(op.kind == "chmod" for op in ops),
+        )
+        apply_metadata(ops, root)
+        return commit_change(git, etckeeper, message, before, normalized)
     except Exception:
+        # Later hooks can fail after Git has already committed.
+        if git.head_sha() != before:
+            raise
         restore_snapshot(root, normalized, snapshot)
         restore_snapshot(root, ".etckeeper", metadata_snapshot)
         clear_staged_path(git, normalized)

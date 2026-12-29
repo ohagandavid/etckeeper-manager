@@ -31,7 +31,7 @@ def git(repo: Path, *args: str) -> str:
 def init_repo(path: Path) -> Path:
     """Initialize an empty Git repository with local test identity."""
     path.mkdir(parents=True, exist_ok=True)
-    git(path, "init", "-q")
+    git(path, "init", "-q", "-b", "main")
     git(path, "config", "user.name", "Test User")
     git(path, "config", "user.email", "test@example.com")
     return path
@@ -62,7 +62,9 @@ def make_stub_etckeeper(path: Path) -> Path:
         '  echo "stub etckeeper failure" >&2\n'
         "  exit 1\n"
         "fi\n"
-        'git add --all && git commit -m "$2"\n'
+        '[ "$1" = commit ] && [ "$2" = -d ] && [ "$4" = --stdin ] || exit 2\n'
+        'cd "$3" || exit 2\n'
+        "git add --all && git commit -F -\n"
     )
     path.chmod(0o755)
     return path

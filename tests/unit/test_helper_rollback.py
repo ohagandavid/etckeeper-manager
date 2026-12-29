@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -90,10 +91,121 @@ def test_deviations_require_force_and_are_backed_up(tmp_path: Path) -> None:
     with pytest.raises(HelperError) as exc:
         rm.end()
     assert exc.value.code == "ROLLBACK_DEVIATIONS"
-    assert set(exc.value.details["paths"]) >= {"a", "untracked"}
+    assert exc.value.details["paths"] == ["a"]
     backup = rm.end(force=True)
     assert backup and Path(backup).is_dir()
     saved = json.loads((Path(backup) / "recovery.json").read_text())
     assert "a" in saved["paths"]
     assert (repo / "a").read_text() == "base-a\n"
-    assert not (repo / "untracked").exists()
+    assert (Path(backup) / "files" / "a").read_text() == "external edit\n"
+    assert (repo / "untracked").read_text() == "keep me\n"
+
+
+@pytest.mark.parametrize("scope", ["all", "files"])
+@pytest.mark.parametrize("link", [False, True])
+def test_start_preflights_ignored_collision(
+    tmp_path: Path, scope: str, link: bool
+) -> None:
+    repo, g, rm, _, base, target = _setup(tmp_path)
+    (repo / ".git/info/exclude").write_text("/c\n")
+    collision = repo / "c"
+    if link:
+        collision.symlink_to("absent")
+    else:
+        collision.write_text("private\n")
+    assert g.dirty_paths() == []
+    original_inode = (repo / "a").stat().st_ino
+    with pytest.raises(HelperError) as exc:
+        rm.start(target, scope, ["a", "c"], 60)
+    assert exc.value.code == "TREE_DIRTY"
+    assert exc.value.details["paths"] == ["c"]
+    assert (repo / "a").stat().st_ino == original_inode
+    assert g.head_sha() == base and rm.read_state() is None
+    if link:
+        assert collision.readlink() == Path("absent")
+    else:
+        assert collision.read_text() == "private\n"
+
+
+def test_timeout_leaves_unrelated_changes_in_place(tmp_path: Path) -> None:
+    repo, g, rm, clock, base, target = _setup(tmp_path)
+    rm.start(target, "files", ["a"], 60)
+    (repo / "b").write_text("unrelated edit\n")
+    (repo / "fresh").write_text("new file\n")
+    clock.t += 61
+    assert rm.reap() is None
+    assert (repo / "a").read_text() == "base-a\n"
+    assert (repo / "b").read_text() == "unrelated edit\n"
+    assert (repo / "fresh").read_text() == "new file\n"
+    assert g.head_sha() == base and rm.read_state() is None
+
+
+def test_broad_end_keeps_files_unhidden_by_overlay(tmp_path: Path) -> None:
+    repo, g, rm, _, _, target = _setup(tmp_path)
+    (repo / ".gitignore").write_text("secret\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-m", "ignore secret")
+    (repo / "secret").write_text("private\n")
+    rm.start(target, "all", None, 60)
+    assert "secret" in g.dirty_paths()
+    assert rm.end() is None
+    assert (repo / "secret").read_text() == "private\n"
+    assert g.dirty_paths() == []
+
+
+def test_failed_start_keeps_state_when_recovery_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, rm, _, _, target = _setup(tmp_path)
+
+    def fail(*args: object) -> None:
+        raise OSError("write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("etckeeper_manager.helper.rollback.apply_metadata", fail)
+        with pytest.raises(HelperError) as exc:
+            rm.start(target, "files", ["a"], 60)
+    assert exc.value.code == "ROLLBACK_APPLY_FAILED"
+    assert rm.read_state() is not None and rm.guard() is not None
+    rm.end(force=True)
+    assert (repo / "a").read_text() == "base-a\n"
+    assert rm.read_state() is None
+
+
+def test_no_overwrite_when_backup_is_impossible(tmp_path: Path) -> None:
+    repo, _, rm, clock, _, target = _setup(tmp_path)
+    rm.start(target, "files", ["c"], 60)
+    (repo / "c").unlink()
+    os.mkfifo(repo / "c")
+    clock.t += 61
+    with pytest.raises(HelperError) as exc:
+        rm.reap()
+    assert exc.value.code == "ROLLBACK_BACKUP_FAILED"
+    assert (repo / "c").is_fifo()
+    assert rm.read_state() is not None
+
+
+def test_changed_head_blocks_restore(tmp_path: Path) -> None:
+    repo, _, rm, _, _, target = _setup(tmp_path)
+    rm.start(target, "files", ["a"], 60)
+    git(repo, "commit", "--allow-empty", "-m", "external commit")
+    with pytest.raises(HelperError) as exc:
+        rm.end(force=True)
+    assert exc.value.code == "ROLLBACK_RESTORE_FAILED"
+    assert (repo / "a").read_text() == "target-a\n"
+    assert rm.read_state() is not None
+
+
+def test_failed_start_preserves_existing_untracked_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _, rm, _, _, target = _setup(tmp_path)
+    (repo / "newdir").mkdir()
+
+    def fail(*args: object) -> None:
+        raise OSError("write failed")
+
+    monkeypatch.setattr("etckeeper_manager.helper.rollback.apply_metadata", fail)
+    with pytest.raises(HelperError):
+        rm.start(target, "all", None, 60)
+    assert (repo / "newdir").is_dir()

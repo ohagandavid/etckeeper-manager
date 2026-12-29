@@ -60,7 +60,10 @@ class EtckeeperRunner:
         env["GIT_COMMITTER_EMAIL"] = email
         try:
             completed = subprocess.run(
-                [self.bin, "commit", message],
+                [self.bin, "commit", "-d", str(self.root.resolve()), "--stdin"],
+                input=message,
+                encoding="utf-8",
+                errors="replace",
                 cwd=self.root,
                 env=env,
                 capture_output=True,

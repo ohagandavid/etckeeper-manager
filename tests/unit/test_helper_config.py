@@ -43,3 +43,11 @@ def test_bad_key_and_vcs_change_rejected() -> None:
         update_etckeeper_config(SAMPLE, {"VCS": "hg"})
     with pytest.raises(HelperError):
         update_etckeeper_config(SAMPLE, {"UNKNOWN": "x"})
+
+
+@pytest.mark.parametrize(
+    "option", ["--amend", "--no-verify", "-n", "--dry-run", "a.conf"]
+)
+def test_unsafe_commit_options_rejected(option: str) -> None:
+    with pytest.raises(HelperError):
+        update_etckeeper_config(SAMPLE, {"GIT_COMMIT_OPTIONS": option})

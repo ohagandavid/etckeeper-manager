@@ -45,6 +45,14 @@ def parse_etckeeper_metadata(text: str) -> list[MetadataOp]:
             raise HelperError(
                 "METADATA_INVALID", f"Malformed metadata line: {line}"
             ) from exc
+        # etckeeper records the repository directory itself. Never change /etc.
+        if (
+            len(tokens) == 4
+            and tokens[0] == "maybe"
+            and tokens[1] in ("chmod", "chown", "chgrp")
+            and tokens[3] == "."
+        ):
+            continue
         if len(tokens) == 4 and tokens[0] == "maybe" and tokens[1] == "chmod":
             mode = tokens[2]
             if not _MODE_RE.fullmatch(mode):
@@ -95,7 +103,11 @@ def _safe_target(root: Path, rel_path: str) -> tuple[Path, Path]:
     normalized = validate_rel_path(rel_path)
     base = root.resolve()
     target = base / normalized
-    resolved = target.resolve(strict=False)
+    if any(
+        parent.is_symlink() for parent in target.parents if parent.is_relative_to(base)
+    ):
+        raise HelperError("INVALID_PATH", "Metadata traverses a symlink directory")
+    resolved = target.parent.resolve(strict=False)
     if not resolved.is_relative_to(base):
         raise HelperError("INVALID_PATH", "Metadata path escapes root")
     return base, target
@@ -106,8 +118,16 @@ def apply_metadata(ops: Sequence[MetadataOp], root: Path) -> list[str]:
     base = root.resolve()
     created: list[str] = []
     is_root = os.geteuid() == 0
+    owners = {op.path for op in ops if op.kind == "chown"}
+    groups = {op.path for op in ops if op.kind == "chgrp"}
     for op in ops:
         _base, target = _safe_target(root, op.path)
+        if target.is_symlink():
+            if op.kind == "mkdir":
+                raise HelperError(
+                    "INVALID_PATH", "Refusing metadata mkdir on a symlink"
+                )
+            continue
         if op.kind == "mkdir":
             if target.exists():
                 if not target.is_dir():
@@ -130,6 +150,14 @@ def apply_metadata(ops: Sequence[MetadataOp], root: Path) -> list[str]:
             if op.value is None or not _MODE_RE.fullmatch(op.value):
                 raise HelperError("METADATA_INVALID", "Invalid metadata chmod mode")
             try:
+                # etckeeper omits owner/group records for root defaults.
+                # Reset missing fields before chmod, since chown clears set-id.
+                if is_root:
+                    current_stat = target.lstat()
+                    uid = 0 if op.path not in owners and current_stat.st_uid else -1
+                    gid = 0 if op.path not in groups and current_stat.st_gid else -1
+                    if uid != -1 or gid != -1:
+                        os.chown(target, uid, gid, follow_symlinks=False)
                 os.chmod(target, int(op.value, 8))
             except OSError as exc:
                 raise HelperError(
@@ -141,7 +169,9 @@ def apply_metadata(ops: Sequence[MetadataOp], root: Path) -> list[str]:
                 raise HelperError("METADATA_INVALID", "Invalid metadata chown owner")
             if is_root:
                 try:
-                    shutil.chown(target, user=op.value)
+                    shutil.chown(
+                        target, user=int(op.value) if op.value.isdecimal() else op.value
+                    )
                 except (OSError, LookupError) as exc:
                     raise HelperError(
                         "METADATA_APPLY_FAILED",
@@ -152,7 +182,10 @@ def apply_metadata(ops: Sequence[MetadataOp], root: Path) -> list[str]:
                 raise HelperError("METADATA_INVALID", "Invalid metadata chgrp group")
             if is_root:
                 try:
-                    shutil.chown(target, group=op.value)
+                    shutil.chown(
+                        target,
+                        group=int(op.value) if op.value.isdecimal() else op.value,
+                    )
                 except (OSError, LookupError) as exc:
                     raise HelperError(
                         "METADATA_APPLY_FAILED",
